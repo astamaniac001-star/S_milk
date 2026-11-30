@@ -74,7 +74,7 @@ function lastUpsert() {
   return __mock.upsertCalls[__mock.upsertCalls.length - 1];
 }
 
-describe("generateDailyLogsForDate â€” subscription-centric generation", () => {
+describe("generateDailyLogsForDate — subscription-centric generation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     seed({});
@@ -380,7 +380,7 @@ describe("generateDailyLogsForDate â€” subscription-centric generation", ()
   });
 });
 
-describe("bulkUpsertLogs â€” row identity", () => {
+describe("bulkUpsertLogs — row identity", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     seed({});
@@ -429,7 +429,7 @@ describe("bulkUpsertLogs â€” row identity", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].brand_id).toBe("B1");
     expect(rows[1].brand_id).toBe("B2");
-    // The brandless row never reaches the upsert â€” NULL cannot match a
+    // The brandless row never reaches the upsert — NULL cannot match a
     // unique index, so it must not be sent through onConflict.
     expect(rows.some((r) => r.brand_id === null)).toBe(false);
   });

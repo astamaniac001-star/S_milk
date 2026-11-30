@@ -14,7 +14,7 @@ coverage
 *.local
 .fallowignore
 
-# Environment secrets â€” NEVER commit these
+# Environment secrets — NEVER commit these
 .env
 .env.local
 .env.*.local
@@ -25,7 +25,7 @@ coverage
 .fallow/
 
 # Private DB data backups from scripts/db-baseline.js --with-data
-# (contains real customer PII + financial records â€” never commit)
+# (contains real customer PII + financial records — never commit)
 supabase/_local_backups/
 
 # Editor directories and files

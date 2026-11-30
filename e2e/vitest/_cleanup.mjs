@@ -17,6 +17,9 @@ for (const c of custs.data || []) {
     await s.from("credit_notes").delete().eq("bill_id", b.id);
     await s.from("credit_notes").delete().eq("applied_to_bill_id", b.id);
   }
+  // Standalone ledger rows (bill_id null) also block the customer RESTRICT.
+  await s.from("adjustments").delete().eq("customer_id", c.id);
+  await s.from("credit_notes").delete().eq("customer_id", c.id);
   await s.from("bills").delete().eq("customer_id", c.id);
   await s.from("pause_periods").delete().eq("customer_id", c.id);
   await s.from("customers").delete().eq("id", c.id);

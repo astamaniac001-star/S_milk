@@ -31,13 +31,25 @@ const mapRpcErr = (rpcError) => {
   return null;
 };
 
+// Bound the list read (audit 2026-11-28 — AI-S 2.3): the previous query
+// downloaded the ENTIRE import history on every login. PostgREST caps rows
+// server-side anyway (default 1000), but silently: the caller could never
+// tell truncation from "that's all the data". Request a count in the same
+// round-trip and flag truncation so the store can surface it in the
+// loadErrors banner instead of the month picker quietly losing months.
+const IMPORTS_LIMIT = 2000;
+
 export async function getMilkImports(/* payload */) {
-  const { data, error } = await supabase
+  const { data, count, error } = await supabase
     .from("milk_imports")
-    .select("*")
-    .order("date", { ascending: false });
+    .select("*", { count: "exact" })
+    .order("date", { ascending: false })
+    .limit(IMPORTS_LIMIT);
   must(error);
-  return { imports: data || [] };
+  return {
+    imports: data || [],
+    truncated: Number(count) > (data || []).length,
+  };
 }
 
 export async function addMilkImport(payload) {
@@ -50,11 +62,16 @@ export async function addMilkImport(payload) {
     .insert([
       {
         brand_name: payload.brandName,
+        // Brand-aware imports (audit 2026-11-28): the FK column existed but
+        // was never written — brand was free text only, so brand×type stock
+        // and pricing resolution couldn't use it.
+        brand_id: payload.brandId || null,
         milk_type: payload.milkType,
         quantity: qty,
         rate_per_liter: rate,
         total_cost: calculatedTotal,
         supplier_name: payload.supplierName,
+        invoice_number: payload.invoiceNumber || null,
         date: payload.date,
       },
     ])
@@ -74,11 +91,13 @@ export async function updateMilkImport(payload) {
     payload.expectedVersion ?? payload.version,
     {
       brand_name: payload.brandName,
+      brand_id: payload.brandId || null,
       milk_type: payload.milkType,
       quantity: qty,
       rate_per_liter: rate,
       total_cost: calculatedTotal,
       supplier_name: payload.supplierName,
+      invoice_number: payload.invoiceNumber || null,
       date: payload.date,
     },
   );

@@ -1,14 +1,14 @@
 {
   "name": "c1milk",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/patch-sw.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -21,8 +21,8 @@
     "circular": "madge --extensions js,jsx --circular src/",
     "cprettier": "npx prettier --check .",
     "wprettier": "npx prettier --write .",
-    "check-deps": "npx depcheck",
-    "spellcheck": "npx cspell \"src/**/*.{js,jsx}\" \"*.md\" \"index.html\" ",
+    "check-deps": "npx --yes depcheck@1.4.7",
+    "spellcheck": "npx --yes cspell@10.6.0 --no-progress \"src/**/*.{js,jsx}\" \"*.md\" \"index.html\"",
     "db:baseline": "node scripts/db-baseline.js",
     "db:new": "supabase migration new",
     "db:push": "supabase db push",

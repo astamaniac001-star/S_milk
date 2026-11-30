@@ -22,6 +22,7 @@ export function useAppDerived(state) {
     // both snapshots).
     todayLogs: todayLogsFromState = EMPTY_ARRAY,
     subscriptions = EMPTY_ARRAY,
+    creditNotes = EMPTY_ARRAY,
     custSearch,
     custFilter,
     impFilter,
@@ -64,9 +65,24 @@ export function useAppDerived(state) {
     }
     const activeSubs = subscriptions.filter((s) => s.isActive);
 
-    const totalRevenue = bills
-      .filter((b) => b.status === "Paid" || b.status === "Partial")
-      .reduce((sum, b) => sum + toNum(b.paid), 0);
+    // totalRevenue is CASH collected, not "amount_paid". Applying a credit
+    // note increments bills.amount_paid without any money changing hands
+    // (apply_credit_note_rpc), so summing `paid` alone overstated revenue by
+    // every applied note (audit 2026-11-28). Subtract only notes applied to
+    // bills in the CURRENTLY LOADED month — `bills` is month-scoped, and a
+    // note applied in a prior month must not reduce this month's figure.
+    const loadedBillIds = new Set(bills.map((b) => b.id));
+    const appliedCreditTotal = creditNotes
+      .filter((c) => {
+        if (!c.applied) return false;
+        const target = c.appliedToBillId || c.billId;
+        return target ? loadedBillIds.has(target) : false;
+      })
+      .reduce((sum, c) => sum + toNum(c.amount), 0);
+    const totalRevenue =
+      bills
+        .filter((b) => b.status === "Paid" || b.status === "Partial")
+        .reduce((sum, b) => sum + toNum(b.paid), 0) - appliedCreditTotal;
 
     // pendingDues = bills that are NOT settled and that represent real
     // outstanding money. The `bills.status` constraint permits
@@ -136,6 +152,7 @@ export function useAppDerived(state) {
     logs,
     todayLogsFromState,
     subscriptions,
+    creditNotes,
     custSearch,
     custFilter,
     impFilter,

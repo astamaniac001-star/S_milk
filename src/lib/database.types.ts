@@ -268,6 +268,7 @@ export type Database = {
           note: string | null
           product: string
           qty: number | null
+          rate_snapshot: number | null
           updated_at: string | null
         }
         Insert: {
@@ -281,6 +282,7 @@ export type Database = {
           note?: string | null
           product?: string
           qty?: number | null
+          rate_snapshot?: number | null
           updated_at?: string | null
         }
         Update: {
@@ -294,6 +296,7 @@ export type Database = {
           note?: string | null
           product?: string
           qty?: number | null
+          rate_snapshot?: number | null
           updated_at?: string | null
         }
         Relationships: [
@@ -521,6 +524,39 @@ export type Database = {
           key?: string
           updated_at?: string | null
           value?: string | null
+        }
+        Relationships: []
+      }
+      subscription_events: {
+        Row: {
+          action: string
+          after: Json | null
+          before: Json | null
+          created_at: string
+          customer_id: string | null
+          details: string | null
+          id: string
+          subscription_id: string
+        }
+        Insert: {
+          action: string
+          after?: Json | null
+          before?: Json | null
+          created_at?: string
+          customer_id?: string | null
+          details?: string | null
+          id?: string
+          subscription_id: string
+        }
+        Update: {
+          action?: string
+          after?: Json | null
+          before?: Json | null
+          created_at?: string
+          customer_id?: string | null
+          details?: string | null
+          id?: string
+          subscription_id?: string
         }
         Relationships: []
       }

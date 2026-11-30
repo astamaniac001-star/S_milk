@@ -1,0 +1,41 @@
+# Line endings and normalization (2026-11-28 audit).
+#
+# The repo's files are UTF-8 with LF; some had been double-encoded through
+# cp1252 by tooling. These rules keep that from happening silently again.
+
+# Normalize all text to LF in the repository…
+* text=auto eol=lf
+
+# …but keep CRLF where a Windows-only tool requires it.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Source and docs: UTF-8, LF.
+*.js text eol=lf
+*.jsx text eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.jsonc text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+.editorconfig text eol=lf
+.gitattributes text eol=lf
+
+# Generated artifacts: committed as bytes, marked generated for diff/review.
+src/lib/database.types.ts linguist-generated=true
+supabase/schema.sql linguist-generated=true
+package-lock.json linguist-generated=true
+
+# Binary assets must never be line-ending-converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

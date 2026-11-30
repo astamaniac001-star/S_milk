@@ -70,10 +70,37 @@ describe("Delivery Page", () => {
     const user = userEvent.setup();
     render(<Delivery {...defaultProps} />);
 
-    const toggleButton = screen.getByText("Skip");
+    // Action labels describe the action, the state ("Done"/"Skip") the
+    // old pair conflated both (audit 2026-11-28).
+    const toggleButton = screen.getByRole("button", {
+      name: /Mark Ramesh as delivered/,
+    });
     await user.click(toggleButton);
 
     expect(defaultProps.onToggleLog).toHaveBeenCalledWith("log1", true);
+  });
+
+  it("bulk-marks the listed deliveries with one confirm-gated write", async () => {
+    const user = userEvent.setup();
+    const onBulkSetDelivered = vi.fn(async () => ({}));
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(
+      <Delivery {...defaultProps} onBulkSetDelivered={onBulkSetDelivered} />,
+    );
+
+    const bulkBtn = screen
+      .getAllByTestId("btn")
+      .find((b) => b.textContent === "Mark all delivered");
+    await user.click(bulkBtn);
+
+    expect(confirmSpy).toHaveBeenCalled();
+    // Both listed rows are sent in ONE write with the flipped state; qty is
+    // carried through unchanged (identity-keyed upsert — no accumulation).
+    const rows = onBulkSetDelivered.mock.calls[0][0];
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.delivered === true)).toBe(true);
+    expect(rows.map((r) => r.qty)).toEqual([2, 1]);
+    confirmSpy.mockRestore();
   });
 
   it("calls generateDailyLogs when the generate button is clicked", async () => {
@@ -88,11 +115,14 @@ describe("Delivery Page", () => {
     expect(defaultProps.generateDailyLogs).toHaveBeenCalledWith("2026-07-04");
   });
 
-  it("shows Scheduled view by default with both delivered and skipped logs", () => {
+  it("shows Scheduled view by default with both pending and delivered logs", () => {
     render(<Delivery {...defaultProps} />);
-    // Both buttons should be present on the Scheduled view (toggle-style)
-    expect(screen.getAllByText("Skip").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Done")).toBeInTheDocument();
+    // Both action buttons should be present on the Scheduled view: the pending
+    // row offers "Mark delivered", the delivered row offers "Undo".
+    expect(
+      screen.getAllByText("Mark delivered").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Undo")).toBeInTheDocument();
   });
 
   it("Delivered tile filters the list to only delivered logs and renders them read-only", async () => {
@@ -104,9 +134,10 @@ describe("Delivery Page", () => {
     // Suresh was delivered; Ramesh was skipped → only Suresh should show
     expect(screen.getByText("Suresh")).toBeInTheDocument();
     expect(screen.queryByText("Ramesh")).not.toBeInTheDocument();
-    // Read-only view shows the Done indicator but no toggle buttons
-    expect(screen.getByText("Done")).toBeInTheDocument();
-    expect(screen.queryByText("Skip")).not.toBeInTheDocument();
+    // Read-only view shows a STATE badge, not an action button. The stat tile
+    // label also says "Delivered", so both occurrences must be present.
+    expect(screen.getAllByText("Delivered").length).toBe(2);
+    expect(screen.queryByText("Undo")).not.toBeInTheDocument();
   });
 
   it("Skipped tile filters to only skipped logs", async () => {
@@ -116,10 +147,10 @@ describe("Delivery Page", () => {
     await user.click(screen.getByLabelText(/Skipped:/));
     expect(screen.getByText("Ramesh")).toBeInTheDocument();
     expect(screen.queryByText("Suresh")).not.toBeInTheDocument();
-    // Skipped view is read-only — shows Skip indicator
-    expect(screen.getByText("Skip")).toBeInTheDocument();
-    // No Done in the skipped list
-    expect(screen.queryByText("Done")).not.toBeInTheDocument();
+    // Skipped view is read-only — shows the Pending badge
+    expect(screen.getByText("Pending")).toBeInTheDocument();
+    // No Delivered badge in the skipped list (the stat tile keeps its label)
+    expect(screen.getAllByText("Delivered").length).toBe(1);
   });
 
   it("search bar filters the active list by customer name", async () => {

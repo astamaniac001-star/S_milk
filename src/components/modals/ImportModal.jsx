@@ -95,6 +95,17 @@ function ImportMetaFields({ data, form, onChange }) {
           onChange={onChange("supplier")}
         />
       </Field>
+      {/* milk_imports.invoice_number existed but was never written (audit
+          2026-11-28) — the operator had no way to record the supplier invoice
+          reference. Optional, free text. */}
+      <Field label="Invoice No.">
+        <input
+          className="input"
+          value={form?.invoiceNumber ?? data?.invoiceNumber ?? ""}
+          onChange={onChange("invoiceNumber")}
+          placeholder="SUP-2026-0014"
+        />
+      </Field>
     </>
   );
 }

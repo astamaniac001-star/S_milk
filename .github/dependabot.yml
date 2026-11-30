@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # npm: keep the production dependency chain reviewed weekly. The offline gate
+  # also audits the prod lockfile (`npm audit --omit=dev`), which catches
+  # advisories; Dependabot catches upgrades (including dev-only tooling that
+  # the audit intentionally skips).
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  # GitHub Actions: pin the CI runner actions.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    labels: ["ci", "dependencies"]

@@ -22,35 +22,27 @@ export function useBillPayments(state) {
   } = state;
   const { showToast } = useHelpers(state);
 
-  // Per-attempt idempotency key (AGENTS §14). Scoped to a (billId, amount)
-  // attempt: reused on a retry of the SAME submit (network blip recovery, so
-  // the `payments_idempotency_key` UNIQUE guard deduplicates a successful-
-  // but-unacknowledged RPC instead of double-charging), and re-minted when the
-  // operator switches to a different bill or amount. Without the scoping, a key
-  // left over from a failed attempt on bill A would be replayed for bill B —
-  // the RPC would return idempotent success WITHOUT applying any payment,
-  // while the UI showed "₹X recorded".
-  const paymentIdemRef = useRef(null); // { key, billId, amount }
-  // Ref-only helpers — stable identities via useCallback so recordPayment's
-  // dependency array stays honest.
-  const mintPaymentKey = useCallback((billId, amount) => {
-    paymentIdemRef.current = {
-      key: generateKey(),
-      billId,
-      amount: Number(amount),
-    };
+  // Per-attempt idempotency key (AGENTS §14). Scoped to the FULL submit
+  // signature — (billId, amount, mode, date, note): reused on a retry of the
+  // SAME submit (network-blip recovery, so the `payments_idempotency_key`
+  // UNIQUE guard deduplicates a successful-but-unacknowledged RPC instead of
+  // double-charging), and re-minted as soon as any part of the attempt
+  // changes. The old (billId, amount)-only scope replayed a key after the
+  // operator corrected a typo'd mode/date/note: the RPC binds the key to
+  // bill+amount, so it answered `idempotent: true` WITHOUT applying the
+  // corrected payment while the UI reported success (audit 2026-11-28 CR-2).
+  const paymentIdemRef = useRef(null); // { key, signature }
+  const paymentSignature = useCallback(
+    (billId, amount, mode, date, note) =>
+      JSON.stringify([billId, Number(amount), mode, date, note || ""]),
+    [],
+  );
+  const resolvePaymentKey = useCallback((signature) => {
+    const cur = paymentIdemRef.current;
+    if (cur && cur.signature === signature) return cur.key; // same attempt
+    paymentIdemRef.current = { key: generateKey(), signature };
     return paymentIdemRef.current.key;
   }, []);
-  const resolvePaymentKey = useCallback(
-    (billId, amount) => {
-      const cur = paymentIdemRef.current;
-      if (cur && cur.billId === billId && cur.amount === Number(amount)) {
-        return cur.key; // retry of the same submit — keep the key
-      }
-      return mintPaymentKey(billId, amount);
-    },
-    [mintPaymentKey],
-  );
 
   const recordPayment = useCallback(
     async (billIdArg, amountArg) => {
@@ -70,8 +62,12 @@ export function useBillPayments(state) {
         return;
       }
 
-      // Mint/reuse the key scoped to this (billId, amount) attempt.
-      const idempotencyKey = resolvePaymentKey(billId, amount);
+      // Snapshot what the operator saw before the write, so a failed submit
+      // can be reconciled against the live bill instead of guessed.
+      const beforePaid = Number(billData.paid) || 0;
+      const idempotencyKey = resolvePaymentKey(
+        paymentSignature(billId, amount, mode, date, note),
+      );
 
       try {
         const payload = mapPaymentToApi(billId, amount, {
@@ -86,8 +82,8 @@ export function useBillPayments(state) {
 
         // Locally patch the bill (P1.3). Previously this issued a redundant
         // full-month `getBills` refetch that, on failure, produced both a
-        // success and an error toast for one user action. The RPC already
-        // returned the updated bill — apply it in-place.
+        // success and an error toast for one user action. The RPC returns the
+        // updated bill — apply it in-place.
         const updated = res && res.bill;
         if (updated) {
           setBills((prev) =>
@@ -98,7 +94,14 @@ export function useBillPayments(state) {
         // FIX (2026-11-21 audit P2-6): the API layer no longer throws when
         // the post-RPC read fails — the payment HAS landed. One truthful
         // toast instead of a false "failed".
-        if (res?.refreshFailed) {
+        if (res?.idempotent) {
+          // This key was already applied. Saying "₹X recorded" again would
+          // imply a second charge; state what actually happened.
+          showToast(
+            `₹${amount} was already recorded — no double charge.`,
+            "success",
+          );
+        } else if (res?.refreshFailed) {
           showToast(
             `₹${amount} recorded — but reconciliation failed. Use Retry.`,
             "warning",
@@ -108,10 +111,54 @@ export function useBillPayments(state) {
         }
         if (closeModal) closeModal();
       } catch (e) {
-        showToast(e.message, "error");
+        // CR-2 (audit 2026-11-28): a thrown call does NOT prove the RPC
+        // didn't commit — a lost response after COMMIT used to surface
+        // "failed" while the money was taken, and the next retry minted a
+        // fresh key and double-charged. Re-read the month-scoped bills: if
+        // amount_paid moved past the pre-submit snapshot the payment landed;
+        // consume the key and report success. Otherwise KEEP the key so a
+        // retry of this same attempt stays deduplicated server-side.
+        let reconciled = null;
+        try {
+          const res = await callApi("getBills", { month: billMonth });
+          reconciled = res.bills || [];
+        } catch (reconcileErr) {
+          // Offline/failed read: reconciliation is inconclusive, so the key is
+          // kept and a retry stays server-side deduplicated.
+          console.warn(
+            "Payment submit failed and the reconcile read failed too:",
+            reconcileErr?.message,
+          );
+        }
+        if (reconciled) {
+          const live = reconciled.find((b) => b.id === billId);
+          if (live && Number(live.paid) > beforePaid) {
+            paymentIdemRef.current = null;
+            setBills(reconciled);
+            showToast(
+              `₹${amount} recorded — reconciled after a network error.`,
+              "success",
+            );
+            if (closeModal) closeModal();
+            return;
+          }
+        }
+        showToast(
+          `${e.message || "Payment failed"} — not recorded. Retry is safe.`,
+          "error",
+        );
       }
     },
-    [setBills, form, modal, closeModal, showToast, resolvePaymentKey],
+    [
+      setBills,
+      form,
+      modal,
+      closeModal,
+      showToast,
+      billMonth,
+      paymentSignature,
+      resolvePaymentKey,
+    ],
   );
 
   const saveAdjustment = useCallback(

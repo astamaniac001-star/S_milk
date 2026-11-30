@@ -30,7 +30,17 @@
 // previous bump: the shell handler is strictly cache-first, so the cached
 // `/index.html` still points at the OLD content-hashed bundles and returning
 // operators would keep running the previous build until the cache is evicted.
-const CACHE = "milk-v30"; // Bumped from v29: "Ledger" redesign — new tokens, shell, and icon set
+// 2026-11-28 audit — the CACHE name is now GENERATED, not written by hand.
+// Bumping it used to be a manual memory task: an unbumped shell serves
+// content-hashed JS from a PREVIOUS build to returning operators,
+// indefinitely, with no error anywhere. scripts/patch-sw.mjs replaces the
+// placeholder in the CACHE literal below after every `vite build`, deriving
+// the key from the build's git commit + branch and refusing to fall back to a
+// generic name (every build would then share one cache and no client would
+// ever see a fresh shell — it fails the build instead). Docs must never quote
+// the resulting value (AGENTS §19); it changes on every deploy.
+const CACHE = `milk-__SW_VERSION__`;
+const CACHE_PREFIX = "milk-"; // cache eviction + stale-sweep key
 const SHELL = [
   "/",
   "/index.html",
@@ -133,7 +143,7 @@ self.addEventListener("activate", (e) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((k) => k.startsWith("milk-") && k !== CACHE)
+          .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE)
           .map((k) => caches.delete(k)),
       );
       await self.clients.claim();

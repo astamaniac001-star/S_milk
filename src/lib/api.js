@@ -72,6 +72,7 @@ import {
 import {
   getPauses,
   addPausePeriod,
+  endPausePeriod,
   runDiagnostics,
   healthCheck,
   rotatePIN,
@@ -157,10 +158,19 @@ const DISPATCH = {
   // Admin
   getPauses,
   addPausePeriod,
+  endPausePeriod,
   runDiagnostics,
   healthCheck,
   rotatePIN,
 };
+
+// Introspection for tests and tooling: the authoritative list of registered
+// actions. Test mocks derive their allowed-action lists from THIS table
+// instead of hand-maintained copies that drift (audit ME-8: the old handler
+// mock listed actions that don't exist and missed `saveBrand`).
+export function getDispatchActionNames() {
+  return Object.keys(DISPATCH);
+}
 
 // fallow-ignore-next-line complexity
 export async function callApi(action, payload = {}) {

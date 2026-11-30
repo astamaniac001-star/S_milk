@@ -39,10 +39,19 @@ export function useDeliveryHandlers(state) {
   );
 
   // Per-attempt idempotency key for the ACCUMULATING ad-hoc write (rule §14,
-  // 2026-11-21 audit AI-S M4). Scoped to the submit's identity: reused when
-  // the operator retries the SAME submit (network blip recovery — the RPC
-  // recognizes the key and returns the already-accumulated row instead of
-  // double-counting), re-minted for a different submit.
+  // 2026-11-21 audit AI-S M4). Scoped to the submit's WRITE identity —
+  // customer, date, product, brand, qty: reused when the operator retries the
+  // SAME submit (network blip recovery — the RPC recognizes the key and
+  // returns the already-accumulated row instead of double-counting),
+  // re-minted for a different write.
+  //
+  // `reason` is deliberately NOT part of the signature (audit 2026-11-28).
+  // It is descriptive metadata, not identity: if the first submit landed but
+  // the response was lost, re-minting on a reason edit would accumulate the
+  // SAME liters a second time — the exact double-count this key exists to
+  // prevent. The replay path is surfaced truthfully instead (see the
+  // `idempotent` branch below), so a changed reason is never silently
+  // presented as recorded.
   const adHocIdemRef = useRef(null); // { key, customerId, date, product, brandId, qty }
   const resolveAdHocKey = useCallback((payload) => {
     const cur = adHocIdemRef.current;
@@ -80,7 +89,7 @@ export function useDeliveryHandlers(state) {
         };
         const clientKey = resolveAdHocKey(payload);
 
-        await callApi("addAdHocLog", { ...payload, clientKey });
+        const res = await callApi("addAdHocLog", { ...payload, clientKey });
         // Definitive response — consume the key so the NEXT submit mints a
         // fresh one (a deliberate second "2L extra" must accumulate).
         adHocIdemRef.current = null;
@@ -92,7 +101,18 @@ export function useDeliveryHandlers(state) {
         if (date === today && viewedDate !== today && refreshTodayLogs) {
           await refreshTodayLogs();
         }
-        showToast("Extra delivery added", "success");
+        if (res?.idempotent) {
+          // The RPC recognized this attempt's key: the extra was recorded by
+          // an earlier submit whose response was lost. Nothing was added now,
+          // so don't claim "added" — and don't imply the newly typed reason
+          // was stored.
+          showToast(
+            "This extra was already recorded — no liters were added again.",
+            "info",
+          );
+        } else {
+          showToast("Extra delivery added", "success");
+        }
         if (closeModal) closeModal();
       } catch (err) {
         // Key deliberately NOT consumed on failure: a retry of this same

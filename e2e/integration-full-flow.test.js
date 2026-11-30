@@ -11,11 +11,10 @@
 //      EVERY active subscribed customer — same containment rule).
 //   4. Record a partial payment via the Payment modal — verify the bill's
 //      amount_paid and status move from Unpaid → Partial in the DB.
-//   5. Clean up: delete the created bill, daily_logs, subscription,
-//      customer — IN that order, with the operator session, because the
-//      foreign keys cascade with ON DELETE clauses (schema.sql:864-884
-//      show adjustments/credit_notes/payments SET NULL on bill delete and
-//      CASCADE on customer delete).
+//   5. Clean up: delete the created ledger rows, bill, daily_logs,
+//      subscription and customer — children first. Financial FKs are
+//      RESTRICT (payments→bills, bills/payments/adjustments/credit_notes→
+//      customers), so nothing is left to cascade.
 //
 // Every test row carries the `__e2e__` marker name prefix so the cleanup
 // helper can identify them. We only ever delete rows whose name starts
@@ -399,10 +398,8 @@ async function preClean(supabase) {
     .like("name", `${E2E_MARKER}%`);
   if (!orphans || orphans.length === 0) return;
   for (const c of orphans) {
-    // Reuse cleanupAll to delete FK-dependencies in safest-first order.
-    // billId is unknown for an orphan; we don't pass it (the orphan's
-    // payments/adjustments are cleared via fk cascade when the bill is
-    // deleted through the customer FK).
+    // Delete FK-dependencies children-first: financial FKs are RESTRICT, so
+    // the customer delete only succeeds once its ledger rows are gone.
     await supabase.from("daily_logs").delete().eq("customer_id", c.id);
     await supabase.from("subscriptions").delete().eq("customer_id", c.id);
     // Fetch bills for this customer, delete their ledger rows first.
@@ -421,25 +418,25 @@ async function preClean(supabase) {
           .eq("applied_to_bill_id", b.id);
       }
     }
+    // Standalone ledger rows (bill_id null) also block the customer RESTRICT.
+    await supabase.from("adjustments").delete().eq("customer_id", c.id);
+    await supabase.from("credit_notes").delete().eq("customer_id", c.id);
     await supabase.from("bills").delete().eq("customer_id", c.id);
     await supabase.from("pause_periods").delete().eq("customer_id", c.id);
     await supabase.from("customers").delete().eq("id", c.id);
   }
 }
 
-// Helper: delete every row the lifecycle test created. Order matters per FK
-// cascade rules in schema.sql:
-//   payments ON DELETE CASCADE on bill
-//   daily_logs customer_id FK ON DELETE CASCADE on customer
-//   subscriptions customer_id FK -> customer
-//   bills customer_id FK ON DELETE CASCADE on customer
-// We delete in safest-leaf-first order to be explicit and avoid relying on
-// cascade behaviour even though it is documented.
+// Helper: delete every row the lifecycle test created, children first.
+// Financial FKs are RESTRICT (payments→bills; bills/payments/adjustments/
+// credit_notes→customers), so the parent deletes only succeed after their
+// ledger rows are gone. Operational rows (daily_logs, subscriptions,
+// pause_periods) still cascade, but are deleted explicitly.
 async function cleanupAll(supabase, { customerId, billId }) {
   // Payments on the bill.
   await supabase.from("payments").delete().eq("bill_id", billId);
-  // Adjustments & credit notes linked to the bill.
-  await supabase.from("adjustments").delete().eq("bill_id", billId);
+  // Adjustments & credit notes linked to the bill (and any standalone rows).
+  await supabase.from("adjustments").delete().eq("customer_id", customerId);
   await supabase
     .from("credit_notes")
     .delete()
@@ -454,7 +451,7 @@ async function cleanupAll(supabase, { customerId, billId }) {
   await supabase.from("bills").delete().eq("customer_id", customerId);
   // Pauses (in case any left over).
   await supabase.from("pause_periods").delete().eq("customer_id", customerId);
-  // Finally the customer itself — cascades to FK-dependent rows too.
+  // Finally the customer itself — RESTRICT means the ledger is already gone.
   await supabase.from("customers").delete().eq("id", customerId);
 }
 

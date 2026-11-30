@@ -119,7 +119,7 @@ export function useAppState(auth) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const today = useMemo(() => clampedToday(), [dayTick]);
   const entity = useEntityStore(
-    auth?.token,
+    auth?.userId,
     ui.logDate,
     ui.billMonth,
     importDay,

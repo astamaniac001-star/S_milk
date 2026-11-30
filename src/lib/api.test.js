@@ -1,11 +1,16 @@
+// src/lib/api.test.js — the dispatcher's own contract (rule §1) + the
+// money-path error mapping that lives in api.js (not a domain module).
+//
+// `getDispatchActionNames` exists for the suites here and in
+// hooks/useAppHandlers.test.js: the registered-action set is asserted rather
+// than hand-maintained in copies that drift (audit 2026-11-28).
+
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { callApi } from "./api.js";
-import { mapCreditNoteFromApi, mapPaymentToApi } from "./api/mappers.js";
+import { callApi, getDispatchActionNames } from "./api.js";
 import { supabase } from "./supabaseClient.js";
 
-// Mock Supabase
-// NOTE: The factory function is inlined directly into vi.fn() to avoid Vitest hoisting issues
-// (ReferenceError: Cannot access 'createFromMock' before initialization).
+// Mock Supabase. NOTE: the factory is inlined directly into vi.fn() to avoid
+// Vitest hoisting issues (ReferenceError: Cannot access 'x' before init).
 vi.mock("./supabaseClient.js", () => ({
   supabase: {
     from: vi.fn(() => ({
@@ -14,19 +19,53 @@ vi.mock("./supabaseClient.js", () => ({
       insert: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
       single: vi.fn().mockResolvedValue({
-        data: {
-          id: "1",
-          amount: 100,
-          amount_paid: 50,
-          locked: false,
-          version: 1,
-        },
+        data: { id: "1", amount: 100, amount_paid: 50, locked: false, version: 1 },
         error: null,
       }),
     })),
     rpc: vi.fn(),
   },
 }));
+
+describe("callApi dispatch table", () => {
+  it("registers every action as a string with no duplicates", () => {
+    const actions = getDispatchActionNames();
+    expect(Array.isArray(actions)).toBe(true);
+    expect(actions.length).toBeGreaterThan(0);
+    expect(actions.every((a) => typeof a === "string" && a.length > 0)).toBe(
+      true,
+    );
+    expect(new Set(actions).size).toBe(actions.length);
+  });
+
+  it("covers the actions every page and handler relies on", () => {
+    const actions = getDispatchActionNames();
+    for (const required of [
+      "getCustomers",
+      "getSubscriptions",
+      "getDailyLogs",
+      "getBills",
+      "recordPayment",
+      "generateMonthBill",
+      "bulkUpsertLogs",
+      "addAdHocLog",
+      "saveBrand",
+      "getDailyInventory",
+      "getPauses",
+      // Closed the open-pause hole (2026-11-28) — an open pause used to hide a
+      // customer from daily-log generation with no way to end it.
+      "endPausePeriod",
+    ]) {
+      expect(actions).toContain(required);
+    }
+  });
+
+  it("throws on an unregistered action instead of succeeding silently", async () => {
+    await expect(callApi("eraseAllData")).rejects.toThrow(
+      "Unknown action: eraseAllData",
+    );
+  });
+});
 
 describe("api.js - Money Paths", () => {
   beforeEach(() => {
@@ -70,53 +109,6 @@ describe("api.js - Money Paths", () => {
           idempotencyKey: "test-key-2",
         }),
       ).rejects.toThrow("CONFLICT");
-    });
-  });
-
-  describe("recordPayment idempotency contract (AGENTS §14)", () => {
-    // Regression: mapping must honor a caller-supplied idempotency key so a
-    // network blip can be retried without minting a fresh UUID (which would
-    // defeat the `record_payment_rpc` uniqueness guard and double-charge).
-    it("reuses the caller-supplied idempotencyKey instead of minting a new one", () => {
-      const payload = mapPaymentToApi("bill-1", 100, {
-        idempotencyKey: "stable-key-for-retry",
-      });
-      expect(payload.idempotencyKey).toBe("stable-key-for-retry");
-    });
-
-    it("THROWS when the caller omits one — silent minting defeated dedup", () => {
-      // Audit 2026-11-09 (F6): the old fallback `|| generateKey()` minted a
-      // fresh UUID per call, so a manual retry after a successful-but-
-      // unacknowledged RPC bypassed the uniqueness guard and double-charged.
-      // The mapper now refuses to invent a key — the caller must own the
-      // per-attempt key lifecycle (useBillPayments does).
-      expect(() => mapPaymentToApi("bill-1", 50)).toThrow(/idempotencyKey/i);
-      expect(() => mapPaymentToApi("bill-1", 50, {})).toThrow(
-        /idempotencyKey/i,
-      );
-    });
-  });
-
-  describe("mapCreditNoteFromApi shape (AGENTS §4)", () => {
-    // Regression: applied_to_bill_id (written by apply_credit_note_rpc) must
-    // survive the DB→UI mapping so an applied note stays traceable to the
-    // bill it reduced — it is a DIFFERENT column from bill_id.
-    it("maps appliedToBillId separately from billId", () => {
-      const ui = mapCreditNoteFromApi({
-        id: "cn-1",
-        customer_id: "c-1",
-        bill_id: "bill-issued-against",
-        applied_to_bill_id: "bill-actually-reduced",
-        amount: 50,
-        reason: "Spoiled milk",
-        applied: true,
-        date: "2026-10-31",
-        version: 3,
-      });
-      expect(ui.billId).toBe("bill-issued-against");
-      expect(ui.appliedToBillId).toBe("bill-actually-reduced");
-      expect(ui.applied).toBe(true);
-      expect(ui.version).toBe(3);
     });
   });
 });

@@ -7,7 +7,6 @@ export default [
     ignores: [
       "dist/**",
       "node_modules/**",
-      "public/sw.js",
       ".tmp/**",
       "e2e-test-results/**",
       "coverage/**",
@@ -66,8 +65,42 @@ export default [
       "no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
     },
   },
-  // REMOVED (2026-11-21 audit — AI-S L8): the Cloudflare "functions/**"
-  // override referenced a directory that does not exist in this repo.
+  // Service worker (public/sw.js): a browser script, but it runs in the
+  // ServiceWorkerGlobalScope, so it needs `self` plus the extended storage
+  // globals (caches/clients/fetch) that the app's browser list omits.
+  // Previously the whole file was in `ignores` (audit 2026-11-28) — an unlinted
+  // security-critical file: the "never cache /api or /functions" rule lives
+  // there, and nothing stopped a regression.
+  {
+    files: ["public/sw.js"],
+    languageOptions: {
+      globals: {
+        self: "readonly",
+        caches: "readonly",
+        clients: "readonly",
+        skipWaiting: "readonly",
+      },
+    },
+    rules: {
+      "no-console": ["warn", { allow: ["warn", "error"] }],
+    },
+  },
+
+  // Build/CI tooling (scripts/**): Node-only, run outside the browser and the
+  // module graph. Keeps `console` (these scripts report what they did) and
+  // `process` available without leaking Node globals into src/.
+  {
+    files: ["scripts/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        console: "readonly",
+        process: "readonly",
+      },
+    },
+    rules: {
+      "no-console": "off",
+    },
+  },
 
   // E2E test layer (Playwright + Vitest integration). Kept fully isolated
   // from app source under src/. Node globals are required here for fs/path/

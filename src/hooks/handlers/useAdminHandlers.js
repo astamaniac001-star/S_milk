@@ -191,6 +191,30 @@ export function useAdminHandlers(state) {
     [showToast, closeModal],
   );
 
+  // End an open-ended pause (audit 2026-11-28). Pauses were only ever given
+  // an end date at creation; an open one (end_date NULL) suppressed daily-log
+  // generation for that customer forever. `useBusy` guards rapid taps, and
+  // `executeApiAction` keeps the mutation/refetch failure domains separate
+  // (rule §3).
+  const [, endPause] = useBusy(
+    async (pauseId) => {
+      if (!pauseId) {
+        showToast("Pause id is required", "error");
+        return false;
+      }
+      return executeApiAction(
+        "endPausePeriod",
+        { pauseId },
+        "Pause ended",
+        "getPauses",
+        setPauses,
+        mapPauseFromApi,
+        "pauses",
+      );
+    },
+    [executeApiAction, setPauses, showToast],
+  );
+
   return {
     ...adminHandlers,
     savePause,
@@ -198,5 +222,6 @@ export function useAdminHandlers(state) {
     runDiagnostics,
     healthCheck,
     rotatePin,
+    endPause,
   };
 }

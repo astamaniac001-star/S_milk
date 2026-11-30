@@ -49,11 +49,17 @@ export function mapImportFromApi(i) {
   return {
     id: i.id,
     brand: i.brand_name,
+    // Brand-aware imports (audit 2026-11-28): the FK column exists on
+    // milk_imports; expose it so the UI/API can resolve pricing and brand
+    // breakdowns. Null for legacy free-text rows.
+    brandId: i.brand_id ?? null,
     type: i.milk_type,
     qty: toNum(i.quantity),
     rate: toNum(i.rate_per_liter),
     total: toNum(i.total_cost),
     supplier: i.supplier_name,
+    // Supplier invoice reference (column existed but was never written).
+    invoiceNumber: i.invoice_number ?? "",
     date: i.date,
     status: i.status,
     version: toNum(i.version ?? 1),
@@ -213,10 +219,14 @@ export function mapBrandToApi(form) {
 export function mapImportToApi(form) {
   const out = {
     brandName: form.brand,
+    // Resolved by the caller (saveImport has state.brands) from the brand
+    // NAME the modal select stores — see useImportHandlers.saveImport.
+    brandId: form.brandId || null,
     milkType: form.type,
     quantity: Number(form.qty),
     ratePerLiter: Number(form.rate),
     supplierName: form.supplier,
+    invoiceNumber: form.invoiceNumber || null,
     date: form.date,
   };
   if (form.id) {

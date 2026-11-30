@@ -52,7 +52,7 @@ UI (pages + modals)
         → mappers (DB snake_case ↔ UI camelCase)
           → supabase-js → PostgREST / Auth
             → RLS + SECURITY DEFINER RPCs (the real security boundary)
-              → PostgreSQL (13 tables, 9 RPCs)
+              → PostgreSQL (14 tables, 9 RPCs)
 ```
 
 State flows the other way through a fixed hook composition:
@@ -324,23 +324,24 @@ function (cron) calling this RPC.
 ## Data model
 
 Source of truth for the deployed schema: `supabase/schema.sql` (generated
-snapshot) and `src/lib/database.types.ts` (generated types). **13 tables**:
+snapshot) and `src/lib/database.types.ts` (generated types). **14 tables**:
 
-| Table           | Purpose                                                             | Notable                                                                            |
-| :-------------- | :------------------------------------------------------------------ | :--------------------------------------------------------------------------------- |
-| `customers`     | Identity only (name, phone, `delivery_address`, status, balance)    | `version` INT; legacy `product`/`daily_qty`/`delivery_days` deprecated             |
-| `subscriptions` | (customer, brand, milk type, qty, delivery_days JSONB, is_active)   | `version`; partial unique `(customer, COALESCE(brand), milk_type) WHERE is_active` |
-| `daily_logs`    | One row per (customer, date, **brand**, product)                    | NULL-safe unique expression index; no version (toggled freely)                     |
-| `milk_brands`   | Supplier brands + legacy default type/rate                          | Legacy columns kept in sync by `save_brand_rpc`                                    |
-| `brand_rates`   | The real rate table: `UNIQUE (brand_id, milk_type)`, `rate >= 0`    | Written **only** via `save_brand_rpc`                                              |
-| `milk_imports`  | Purchases from suppliers                                            | `version`; confirm/delete via RPCs                                                 |
-| `bills`         | Monthly bill per customer                                           | `version`, `locked`, `status` ∈ Draft/Unpaid/Partial/Paid                          |
-| `payments`      | Payment ledger rows                                                 | `idempotency_key` UNIQUE — retries deduplicate                                     |
-| `adjustments`   | Amount adjustments pending/`applied`                                | `version`; applied via RPC only                                                    |
-| `credit_notes`  | Credit notes; `applied_to_bill_id` traces the bill actually reduced | `version`; applied via RPC only                                                    |
-| `pause_periods` | Delivery pauses (start/end/reason)                                  | Consulted by the daily generator                                                   |
-| `operators`     | Maps `user_id` (Supabase Auth uid) → operator                       | No client policy (`USING (false)`) — service-role only                             |
-| `settings`      | Key/value (schema version, diagnostics)                             | Probed by diagnostics                                                              |
+| Table                 | Purpose                                                             | Notable                                                                            |
+| :-------------------- | :------------------------------------------------------------------ | :--------------------------------------------------------------------------------- |
+| `customers`           | Identity only (name, phone, `delivery_address`, status, balance)    | `version` INT; legacy `product`/`daily_qty`/`delivery_days` deprecated             |
+| `subscriptions`       | (customer, brand, milk type, qty, delivery_days JSONB, is_active)   | `version`; partial unique `(customer, COALESCE(brand), milk_type) WHERE is_active` |
+| `daily_logs`          | One row per (customer, date, **brand**, product)                    | `rate_snapshot` freezes the billed rate; no version (toggled freely)               |
+| `milk_brands`         | Supplier brands + legacy default type/rate                          | `brand_name` UNIQUE; legacy columns kept in sync by `save_brand_rpc`               |
+| `brand_rates`         | The real rate table: `UNIQUE (brand_id, milk_type)`, `rate > 0`     | Written **only** via `save_brand_rpc`                                              |
+| `milk_imports`        | Purchases from suppliers                                            | `version`; `brand_id` + `invoice_number`; confirm/delete via RPCs                 |
+| `bills`               | Monthly bill per customer                                           | `version`, `locked`, `status` ∈ Draft/Unpaid/Partial/Paid; customer delete blocked |
+| `payments`            | Payment ledger rows                                                 | `idempotency_key` UNIQUE; `bill_id` + customer deletes blocked (RESTRICT)          |
+| `adjustments`         | Amount adjustments pending/`applied`                                | `version`; applied via RPC only (stamps `bill_id`); customer delete blocked        |
+| `credit_notes`        | Credit notes; `applied_to_bill_id` traces the bill actually reduced | `version`; applied via RPC only; customer delete blocked                           |
+| `pause_periods`       | Delivery pauses (start/end/reason)                                  | Consulted by the daily generator; open pauses are endable from the app             |
+| `subscription_events` | Append-only audit trail (created/updated/activated/deactivated)     | Written by an AFTER trigger; operator-only RLS; read by the history modal          |
+| `operators`           | Maps `user_id` (Supabase Auth uid) → operator                       | No client policy (`USING (false)`) — service-role only                             |
+| `settings`            | Key/value (schema version, diagnostics)                             | Probed by diagnostics                                                              |
 
 **Versioned entities** (frontend OCC): `customers`, `milk_imports`, `bills`,
 `subscriptions`, `adjustments`, `credit_notes`. Every update/lock/unlock/
@@ -353,13 +354,13 @@ retains EXECUTE via `ALTER DEFAULT PRIVILEGES`; each authorizes the caller via
 
 | RPC                       | Args                                               | Atomic operation                                |
 | :------------------------ | :------------------------------------------------- | :---------------------------------------------- |
-| `record_payment_rpc`      | bill_id, amount, mode, date, note, idempotency_key | Insert payment + update bill                    |
-| `generate_month_bill_rpc` | customer_id, month                                 | Price delivered logs by (product, brand) → bill |
-| `apply_adjustment_rpc`    | adjustment_id, bill_id, version                    | Apply adjustment to bill                        |
+| `record_payment_rpc`      | bill_id, amount, mode, date, note, idempotency_key | Insert payment + update bill; returns the updated bill row |
+| `generate_month_bill_rpc` | customer_id, month                                 | Price delivered logs by (product, brand) at the frozen `daily_logs.rate_snapshot` → bill; re-adds applied adjustments |
+| `apply_adjustment_rpc`    | adjustment_id, bill_id, version                    | Apply adjustment to bill (+ stamps `bill_id` on the row)   |
 | `apply_credit_note_rpc`   | credit_note_id, bill_id, version                   | Apply credit note to bill                       |
 | `confirm_milk_import_rpc` | import_id, expected_version                        | Confirm purchase                                |
 | `delete_milk_import_rpc`  | import_id, expected_version                        | Delete purchase                                 |
-| `record_ad_hoc_log_rpc`   | customer_id, date, qty, product, brand_id, reason  | Accumulate extra delivery                       |
+| `record_ad_hoc_log_rpc`   | customer_id, date, qty, product, brand_id, reason, client_key | Accumulate extra delivery (client_key = retry idempotency) |
 | `rollover_month_rpc`      | month                                              | Seed month bills (not wired to UI; future cron) |
 | `save_brand_rpc`          | brand jsonb, rates jsonb                           | Brand upsert + replace-all rates                |
 
@@ -395,10 +396,12 @@ show specific, actionable messages.
   `app.css`, `apply-dark-mode.js`, icons, manifest); **network-only for `/api`
   and `/functions`** (never cached — prevents data leakage); network-first
   with cache fallback for everything else.
-- **Cache name is bumped on every shell/bundle-changing release** — the shell
-  handler is strictly cache-first, so without a bump operators would keep
-  running the previous build indefinitely. (The current value lives in
-  `public/sw.js`; docs intentionally don't quote it.)
+- **The cache name is generated on every build** — `scripts/patch-sw.mjs` (run
+  as part of `npm run build`) replaces a placeholder in `public/sw.js` with the
+  build's git commit + branch. The shell handler is strictly cache-first, so an
+  unbumped name is what keeps operators on an old build; automating it removes
+  the manual step that used to be forgotten. Docs intentionally don't quote the
+  resulting value (`dist/version.json` records what was shipped).
 - `apply-dark-mode.js` is a classic (non-module) early script that applies the
   `.dark` class **before React paints** (FOUC fix); `AppShell` stays the
   source of truth for toggles.
@@ -419,7 +422,7 @@ src/
 │                             # all form/shell classes (.field, .btn-*, .card, …)
 ├── lib/
 │   ├── supabaseClient.js    # Lazy client + configError (no module-eval throw)
-│   ├── api.js               # 🔑 callApi + DISPATCH table (39 actions) + barrel
+│   ├── api.js               # 🔑 callApi + DISPATCH table (40 actions) + barrel
 │   ├── api/                 # Per-domain implementations
 │   │   ├── mappers.js       # mapXFromApi / mapXToApi (single-mapping rule)
 │   │   ├── shared.js        # toArray, updateWithVersion, must, isAuthError, AuthzError, dayOfWeekKolkata
@@ -528,12 +531,14 @@ npm run dev      # http://localhost:5173
 
 | Script                                                                      | What it does                                                                                                        |
 | :-------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------ |
-| `dev` / `build` / `preview`                                                 | Vite dev server / production build / local preview                                                                  |
+| `dev` / `build` / `preview`                                                 | Vite dev server / production build (+ SW cache stamping) / local preview                                              |
 | `lint` / `lint:fix`                                                         | ESLint (flat config; `no-console` warn with warn/error allowed)                                                     |
 | `test` / `test:watch` / `test:coverage`                                     | Vitest (jsdom + Testing Library); coverage has enforced thresholds                                                  |
 | `test:e2e` (+`:headed` / `:ui` / `:debug`)                                  | Playwright suite against the live app (system **Edge** channel; boots the dev server on :5173)                      |
+| `db:types` / `db:sync`                                                        | Generate TypeScript types / regenerate types + schema dump (dump needs Docker for `supabase db dump`)              |
 | `test:db` / `test:db:watch`                                                 | Vitest integration tests against the live Supabase project (separate config; self-skips without `E2E_OPERATOR_PIN`) |
-| `check-all`                                                                 | lint > test > build > fallow:gate (OFFLINE - never touches Supabase; 2026-11-21 containment)                        |
+| `check-all`                                                                 | lint > test > build > fallow:gate (OFFLINE — never touches Supabase; 2026-11-21 containment)                          |
+| `fallow:gate`                                                               | dead-code scan + clone detection (also runs in CI's offline gate, next to `npm audit --omit=dev`)                     |
 | `check-all:live`                                                            | `check-all` + `test:db` (MUTATES the linked project - run deliberately)                                             |
 | `test:all`                                                                  | `check-all` + `test:e2e`                                                                                            |
 | `advisor-all`                                                               | spellcheck → check-deps → fallow → test:coverage                                                                    |
@@ -633,9 +638,8 @@ npm run preview   # verify the build locally
 
 - Serve `index.html` for unknown routes (SPA fallback).
 - Production reads the same `VITE_*` vars from the hosting provider's env.
-- **Bump the service-worker `CACHE` name** in `public/sw.js` on any
-  shell/bundle-changing release — the cache-first shell otherwise pins
-  operators to the previous build.
+- The build stamps the service-worker cache name automatically
+  (`scripts/patch-sw.mjs`); no manual cache bump is needed for a release.
 
 ---
 

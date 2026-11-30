@@ -23,8 +23,11 @@ import { getToday } from "../lib/utils.js";
 // todayLogs from it showed zeros on the Dashboard whenever the operator
 // viewed a historical date (and mutations could not refresh it, since the
 // setter was never exposed).
+// `userId` (not the access token) gates the fetch effects: the token rotates
+// on Supabase's hourly auto-refresh, which used to refetch every entity on
+// each rotation (audit 2026-11-28). The user id is stable per sign-in.
 export function useEntityStore(
-  token,
+  userId,
   logDate,
   billMonth,
   importDay = null,
@@ -43,6 +46,11 @@ export function useEntityStore(
   const [refreshKey, setRefreshKey] = useState(0);
   const [creditNotes, setCreditNotes] = useState([]);
   const [dailyInventory, setDailyInventory] = useState(null);
+  // True when getMilkImports hit its explicit row cap: the operator must see
+  // that older months are not in the list rather than silently losing them
+  // (audit 2026-11-28 — the previous unbounded read was capped server-side by
+  // PostgREST's max-rows with no signal).
+  const [importsTruncated, setImportsTruncated] = useState(false);
   // Redesign (2026-11): hydration flags so pages can show skeletons instead
   // of a false "no data" empty state during the first fetch. Split per fetch
   // group; `loading` is true until BOTH first groups have settled. Manual
@@ -71,6 +79,25 @@ export function useEntityStore(
     }
   }, []);
 
+  // Imports need the truncation flag from the same response, so they get a
+  // dedicated safe fetch that returns `{ rows, truncated }` instead of going
+  // through safeFetch's key-only contract.
+  const safeFetchImports = useCallback(async () => {
+    try {
+      const res = await callApi("getMilkImports", {});
+      return {
+        rows: (res && res.imports) || [],
+        truncated: !!(res && res.truncated),
+      };
+    } catch (err) {
+      console.warn("[useEntityStore] getMilkImports failed:", err.message);
+      setLoadErrors((prev) =>
+        prev.includes("getMilkImports") ? prev : [...prev, "getMilkImports"],
+      );
+      return null;
+    }
+  }, []);
+
   // FIX (audit 2026-07-25, perf): the previous single effect ran on every
   // `logDate` and `billMonth` change, refetching ALL entities including
   // customers/brands/subscriptions/pauses/credit_notes/adjustments/imports
@@ -80,12 +107,12 @@ export function useEntityStore(
   //      (billMonth) — refetched on each date/month change.
   // This drops 7 redundant network calls per date pick.
   useEffect(() => {
-    if (!token) return;
+    if (!userId) return;
     let cancelled = false;
     const fetchData = async () => {
-      const [custs, imps, adjs, paus, brnds, subs, cns] = await Promise.all([
+      const [custs, impRes, adjs, paus, brnds, subs, cns] = await Promise.all([
         safeFetch("getCustomers", {}, "customers"),
-        safeFetch("getMilkImports", {}, "imports"),
+        safeFetchImports(),
         safeFetch("getAdjustments", {}, "adjustments"),
         safeFetch("getPauses", {}, "pauses"),
         safeFetch("getBrands", {}, "brands"),
@@ -94,7 +121,10 @@ export function useEntityStore(
       ]);
       if (cancelled) return;
       if (custs !== null) setCustomers(custs.map(mapCustomerFromApi));
-      if (imps !== null) setImports(imps.map(mapImportFromApi));
+      if (impRes !== null) {
+        setImports(impRes.rows.map(mapImportFromApi));
+        setImportsTruncated(impRes.truncated);
+      }
       if (adjs !== null) setAdjustments(adjs.map(mapAdjustmentFromApi));
       if (paus !== null) setPauses(paus.map(mapPauseFromApi));
       if (brnds !== null) setBrands(brnds.map(mapBrandFromApi));
@@ -107,16 +137,16 @@ export function useEntityStore(
     return () => {
       cancelled = true;
     };
-  }, [token, safeFetch, refreshKey]);
+  }, [userId, safeFetch, safeFetchImports, refreshKey]);
 
   // Separate effect for date-dependent entities — fires only on logDate /
-  // billMonth / today change (and on first sign-in via the `token` dep).
+  // billMonth / today change (and on first sign-in via the `userId` dep).
   // `getDailyLogs` and `getBills` are the ONLY expensive-per-date reads.
   // When the viewed date is NOT today, a second scoped read keeps the
   // todayLogs snapshot for the Dashboard fresh (retryable via the banner's
   // Retry, like every fetch in this store).
   useEffect(() => {
-    if (!token) return;
+    if (!userId) return;
     let cancelled = false;
     const viewedDate = logDate || today || getToday();
     const fetchData = async () => {
@@ -143,7 +173,7 @@ export function useEntityStore(
     return () => {
       cancelled = true;
     };
-  }, [token, safeFetch, refreshKey, logDate, billMonth, today]);
+  }, [userId, safeFetch, refreshKey, logDate, billMonth, today]);
 
   // Imports page "By day" stock card (2026-11-10): daily inventory
   // (Imported/Delivered/Remaining/Shortage) via the previously-unwired
@@ -158,7 +188,7 @@ export function useEntityStore(
   // getDailyInventory returns a flat summary object, not a keyed list for
   // the `|| []` fallback.
   useEffect(() => {
-    if (!token || !importDay) return;
+    if (!userId || !importDay) return;
     let cancelled = false;
     const fetchData = async () => {
       try {
@@ -180,7 +210,7 @@ export function useEntityStore(
     return () => {
       cancelled = true;
     };
-  }, [token, importDay, refreshKey]);
+  }, [userId, importDay, refreshKey]);
 
   const fetchLogs = useCallback(
     async (date) => {
@@ -246,6 +276,7 @@ export function useEntityStore(
     fetchLogs,
     refreshTodayLogs,
     dailyInventory,
+    importsTruncated,
     creditNotes,
     setCreditNotes,
     loadErrors,

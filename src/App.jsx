@@ -43,6 +43,7 @@ export default function App() {
         onTabChange={state.setTab}
         onLogout={auth.logout}
         loadErrors={state.loadErrors}
+        importsTruncated={state.importsTruncated}
         onRefresh={state.refresh}
       >
         <AppPage tab={state.tab} state={state} handlers={handlers} />

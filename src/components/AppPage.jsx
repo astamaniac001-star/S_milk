@@ -79,6 +79,7 @@ function renderDelivery(state, handlers, derived) {
       logs={derived?.selectedDateLogs || state.selectedDateLogs || []}
       loading={state.dateLoading}
       onToggleLog={handlers.toggleDeliveryLog}
+      onBulkSetDelivered={handlers.bulkUpsertLogs}
       generateDailyLogs={handlers.generateDailyLogs}
       onOpenModal={state.openModal}
       customers={state.customers || []}
@@ -158,6 +159,7 @@ function renderMore(state, handlers, _derived) {
       onApplyCn={(cnId, billId, version) =>
         handlers.applyCreditNote(cnId, billId, version)
       }
+      onEndPause={handlers.endPause}
       onRunDiag={handlers.runDiagnostics}
       onHealthCheck={handlers.healthCheck}
     />

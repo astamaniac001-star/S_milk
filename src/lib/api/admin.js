@@ -3,7 +3,7 @@
 // before `updateUser` (rule §9 — no PIN stored in any public table).
 
 import { MILK_TYPES, OPERATOR_EMAIL } from "../constants.js";
-import { supabase, must } from "./shared.js";
+import { supabase, must, getToday } from "./shared.js";
 
 export async function getPauses(/* payload */) {
   const { data, error } = await supabase
@@ -25,6 +25,33 @@ export async function addPausePeriod(payload) {
   ]);
   must(error);
   return undefined;
+}
+
+// End an open-ended pause NOW (audit 2026-11-28): `end_date` was only ever
+// written at creation, so an open pause (`end_date IS NULL`) hid the customer
+// from daily-log generation forever (generateDailyLogsForDate treats
+// end_date >= date as active) with no way to close it from the UI.
+// pause_periods carries no `version` column (verified against schema.sql) —
+// this is a plain set-by-id update, verified to affect exactly one row so a
+// deleted pause can't silently "succeed" (rule §5).
+export async function endPausePeriod(payload) {
+  const { pauseId } = payload;
+  if (!pauseId) throw new Error("pauseId is required");
+  const { data, error } = await supabase
+    .from("pause_periods")
+    .update({ end_date: getToday() })
+    .eq("id", pauseId)
+    .select("id")
+    .single();
+  if (error) {
+    if (error.code === "PGRST116") {
+      const e = new Error("Pause not found. It may already have been ended.");
+      e.code = "NOT_FOUND";
+      throw e;
+    }
+    throw error;
+  }
+  return { pauseId: data.id, ended: true };
 }
 
 // NOTE: `runDiagnostics` performs a *live*, per-item probe against the database

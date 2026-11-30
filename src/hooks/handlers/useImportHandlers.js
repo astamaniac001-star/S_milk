@@ -5,7 +5,7 @@ import { getToday } from "../../lib/utils.js";
 import { useHelpers } from "./shared.js";
 
 export function useImportHandlers(state) {
-  const { setImports, form = {} } = state;
+  const { setImports, brands = [], modal = {}, form = {} } = state;
   const { handleFormAction, saveWithValidation, showToast } = useHelpers(state);
 
   const importHandlers = useMemo(
@@ -36,25 +36,47 @@ export function useImportHandlers(state) {
     [setImports, handleFormAction],
   );
 
+  // Resolve the brand NAME the modal select stores into the brand id that
+  // milk_imports.brand_id expects (audit 2026-11-28 — the column existed but
+  // was never written, so brand×type stock and pricing could not use it).
+  // Known name → id; unknown/blank name → the row's existing id when editing,
+  // else NULL (legacy free-text row, which the pricing fallback still covers).
+  const resolveBrandId = useCallback(
+    (brandName, currentId) => {
+      const name = String(brandName || "").trim();
+      if (!name) return currentId ?? null;
+      const match = brands.find((b) => b.name === name);
+      return match ? match.id : (currentId ?? null);
+    },
+    [brands],
+  );
+
   const saveImport = useCallback(
     (formArg) => {
       const f = formArg || form;
+      const withBrand = {
+        ...f,
+        // `modal` is null whenever no dialog is open (useAppUi seeds it as
+        // null), so the edit-target read must stay optional-chained — and must
+        // not appear in the dep array without it (a render-time crash).
+        brandId: f.brandId ?? resolveBrandId(f.brand, modal?.data?.brandId),
+      };
       if (!f.date) {
         return saveWithValidation(
-          { ...f, date: getToday() },
+          { ...withBrand, date: getToday() },
           validateImportForm,
           importHandlers,
           "MilkImport",
         );
       }
       return saveWithValidation(
-        f,
+        withBrand,
         validateImportForm,
         importHandlers,
         "MilkImport",
       );
     },
-    [saveWithValidation, importHandlers, form],
+    [saveWithValidation, importHandlers, form, resolveBrandId, modal?.data],
   );
 
   // src/hooks/handlers/useImportHandlers.js

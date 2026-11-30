@@ -726,10 +726,11 @@ test("Delivery: per-row ✓ Done / ✗ Skip toggle flips delivered in DB", async
       .first();
     await expect(toggle).toBeVisible({ timeout: 10_000 });
     await toggle.click();
-    // After toggle: delivered=true. The button flips to "✓ Done" with aria
-    // label "Mark ... as skipped".
+    // Action labels describe what the NEXT tap does (2026-11-28): a delivered
+    // row offers "Undo" (aria: "Mark ... as pending"), never "Mark ... as
+    // skipped" — which read as a current state.
     await expect(
-      page.getByRole("button", { name: `Mark ${cname} as skipped` }).first(),
+      page.getByRole("button", { name: `Mark ${cname} as pending` }).first(),
     ).toBeVisible({ timeout: 10_000 });
 
     // Verify DB.

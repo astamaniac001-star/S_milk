@@ -107,12 +107,43 @@ export async function saveSubscription(payload) {
   return { subscriptionId: data.id };
 }
 
-// NOTE: Real audit history is not stored — this synthesizes up to two entries
-// from created_at/updated_at on the row itself. Documented as a stub; not on
-// the audit hit list.
+// Real audit history (audit 2026-11-28 — AI-S 3.6): a BEFORE/AFTER trigger on
+// subscriptions writes subscription_events rows (created/activated/deactivated/
+// updated). This reader prefers the event log and only falls back to the old
+// two-row synthesis for subscriptions that predate the trigger (or while the
+// migration has not been applied yet). Fallback rows carry approximate: true.
 export async function getSubscriptionHistory(payload) {
   const { subscriptionId } = payload;
   if (!subscriptionId) throw new Error("subscriptionId is required");
+
+  let events = null;
+  try {
+    const { data, error } = await supabase
+      .from("subscription_events")
+      .select("*")
+      .eq("subscription_id", subscriptionId)
+      .order("created_at", { ascending: true });
+    must(error);
+    events = data || [];
+  } catch (err) {
+    // Table missing (pre-migration) — fall through to the synthesized rows.
+    console.warn("[getSubscriptionHistory] event log unavailable:", err?.message);
+  }
+
+  if (events && events.length > 0) {
+    return {
+      history: events.map((e) => ({
+        id: e.id,
+        // Stored lowercase ("created"/"updated"/…); the modal styles on
+        // CREATED — normalize here so the UI contract stays PascalCase (§7).
+        action: String(e.action || "").toUpperCase(),
+        details: e.details || "",
+        timestamp: e.created_at,
+      })),
+    };
+  }
+
+  // Fallback: synthesize up to two entries from created_at/updated_at.
   const { data: sub, error } = await supabase
     .from("subscriptions")
     .select("*")
@@ -126,6 +157,7 @@ export async function getSubscriptionHistory(payload) {
       action: "CREATED",
       details: `${sub.milk_type || "Subscription"} · ${toNum(sub.qty)}L`,
       timestamp: sub.created_at,
+      approximate: true,
     });
   }
   if (sub?.updated_at && sub.updated_at !== sub.created_at) {
@@ -134,6 +166,7 @@ export async function getSubscriptionHistory(payload) {
       action: "UPDATED",
       details: `Now ${sub.milk_type || ""} · ${toNum(sub.qty)}L · v${sub.version || 1}`,
       timestamp: sub.updated_at,
+      approximate: true,
     });
   }
   return { history };

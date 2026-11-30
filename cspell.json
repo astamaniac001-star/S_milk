@@ -78,6 +78,10 @@
     "nullsafe",
     "plpgsql",
     "wordmark",
-    "lede"
+    "lede",
+    "mojibake",
+    "endable",
+    "unbumped",
+    "CRAP"
   ]
 }

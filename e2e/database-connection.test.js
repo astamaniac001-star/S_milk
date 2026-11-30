@@ -149,6 +149,11 @@ test.describe("database connectivity & RLS gate", () => {
           // Brand-aware signature (6 args since 2026-11): a NULL brand means
           // "unbranded" — the legacy path.
           p_brand_id: null,
+          // 2026-11-21: the 7th param is the retry-idempotency token. The
+          // 6-arg overload was DROPPED (PostgREST can't disambiguate a
+          // prefix-overload pair), so a 6-arg probe would answer
+          // "function not found" — send all 7.
+          p_client_key: "00000000-0000-4000-8000-000000000000",
         },
         okIf: (r) =>
           r.error !== null &&

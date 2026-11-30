@@ -259,7 +259,7 @@ function AdjustmentsCard({
   );
 }
 
-function PausePeriodsCard({ pauses, onOpenModal, resolveCustomer }) {
+function PausePeriodsCard({ pauses, onOpenModal, onEndPause, resolveCustomer }) {
   return (
     <Card>
       <CardHeader
@@ -284,6 +284,30 @@ function PausePeriodsCard({ pauses, onOpenModal, resolveCustomer }) {
                 {p.start} → {p.end || "open"}
               </div>
               {p.reason && <div className="ledger-sub dim">{p.reason}</div>}
+            </div>
+            {/* An open pause suppresses daily-log generation indefinitely;
+                without this control the operator could only fix it by
+                creating another pause (audit 2026-11-28). */}
+            <div className="ledger-side">
+              {p.end ? (
+                <Badge label="Ended" />
+              ) : (
+                <Btn
+                  small
+                  variant="secondary"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `End this pause for ${resolveCustomer.customerNameById(p.custId)} today?`,
+                      )
+                    ) {
+                      onEndPause(p.id);
+                    }
+                  }}
+                >
+                  End
+                </Btn>
+              )}
             </div>
           </div>
         ))
@@ -425,6 +449,7 @@ export default function More({
   onOpenModal,
   onApplyAdj,
   onApplyCn,
+  onEndPause,
   onRunDiag,
   onHealthCheck,
 }) {
@@ -464,6 +489,7 @@ export default function More({
         <PausePeriodsCard
           pauses={pauses}
           onOpenModal={onOpenModal}
+          onEndPause={onEndPause}
           resolveCustomer={resolveCustomer}
         />
       </div>

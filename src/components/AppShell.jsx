@@ -83,12 +83,32 @@ function systemPrefersDark() {
   }
 }
 
+// Human labels for the load banner. Raw action names ("getCreditNotes") meant
+// nothing to the operator — they read like internal errors (audit 2026-11-28).
+const LOAD_ERROR_LABELS = {
+  getCustomers: "customers",
+  getMilkImports: "imports",
+  getAdjustments: "adjustments",
+  getPauses: "pause periods",
+  getBrands: "brands",
+  getSubscriptions: "subscriptions",
+  getCreditNotes: "credit notes",
+  getBills: "bills",
+  getDailyLogs: "delivery logs",
+  getDailyInventory: "daily inventory",
+};
+
+function loadErrorLabel(action) {
+  return LOAD_ERROR_LABELS[action] || action;
+}
+
 export function AppShell({
   tab,
   today,
   onTabChange,
   onLogout,
   loadErrors = [],
+  importsTruncated = false,
   onRefresh,
   children,
   footer,
@@ -138,8 +158,18 @@ export function AppShell({
     <div className="app-shell">
       {loadErrors.length > 0 && (
         <div className="load-banner" role="alert">
-          <span>Failed to load: {loadErrors.join(", ")}</span>
+          <span>
+            Could not load: {loadErrors.map(loadErrorLabel).join(", ")}
+          </span>
           <button onClick={onRefresh}>Retry</button>
+        </div>
+      )}
+      {importsTruncated && (
+        <div className="load-banner" role="status">
+          <span>
+            Older imports are not shown — the list shows only the most recent
+            rows.
+          </span>
         </div>
       )}
 

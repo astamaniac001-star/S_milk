@@ -17,7 +17,9 @@ export async function getBills(payload) {
   if (payload.month) query = query.eq("month", payload.month);
   const { data, error } = await query.order("created_at", { ascending: false });
   must(error);
-  return { bills: data.map(mapBillFromApi) };
+  // `|| []` fallback matches the sibling list reads (audit LO-1): a null
+  // payload must not throw on .map even though must(error) gates the error path.
+  return { bills: (data || []).map(mapBillFromApi) };
 }
 
 export async function lockBill(payload) {
@@ -77,22 +79,25 @@ export async function recordPayment(payload) {
     throw rpcError;
   }
 
-  // FIX (2026-11-21 audit P2-6): the RPC has COMMITTED at this point — a
-  // failed follow-up read must NOT surface as "payment failed" (the old
-  // must(fetchErr) turned a landed payment into an error toast). Report
-  // refreshFailed instead so the handler can warn accurately.
-  let updatedBill = null;
+  // FIX (2026-11-28): the RPC now returns the updated bill row inside its
+  // transaction (record_payment_rpc → `bill`), so the follow-up SELECT is
+  // only a fallback for an RPC that predates the change. That removes one
+  // round-trip per payment AND the refreshFailed window where a committed
+  // payment looked unreconciled (2026-11-21 audit P2-6 semantics preserved).
+  let updatedBill = rpcResult?.bill ?? null;
   let refreshFailed = false;
-  try {
-    const { data, error: fetchErr } = await supabase
-      .from("bills")
-      .select("*")
-      .eq("id", billId)
-      .single();
-    must(fetchErr);
-    updatedBill = data;
-  } catch {
-    refreshFailed = true;
+  if (!updatedBill) {
+    try {
+      const { data, error: fetchErr } = await supabase
+        .from("bills")
+        .select("*")
+        .eq("id", billId)
+        .single();
+      must(fetchErr);
+      updatedBill = data;
+    } catch {
+      refreshFailed = true;
+    }
   }
 
   return {

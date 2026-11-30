@@ -152,6 +152,11 @@ export function useAuth() {
   return {
     session,
     token: session?.access_token ?? null,
+    // Stable identity for effect dependencies. `token` rotates on every
+    // Supabase auto-refresh (~hourly) and was used as the fetch gate, so the
+    // whole entity store refetched every hour for no reason (audit 2026-11-28
+    // AI-S). The user id only changes on sign-in/sign-out.
+    userId: session?.user?.id ?? null,
     login,
     logout,
     loading,

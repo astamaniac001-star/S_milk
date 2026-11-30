@@ -35,8 +35,16 @@ function calculateDeliveryStats(logs) {
   };
 }
 
-function getToggleButtonText(delivered) {
-  return delivered ? "Done" : "Skip";
+// Action labels describe what the button DOES; status labels describe the
+// current state. The old single "Done"/"Skip" pair was ambiguous: on a
+// delivered row, "Done" read as a status (not an action), and "Skip" on a
+// pending row could be read as the current state (audit 2026-11-28).
+function getToggleActionText(delivered) {
+  return delivered ? "Undo" : "Mark delivered";
+}
+
+function getStatusText(delivered) {
+  return delivered ? "Delivered" : "Pending";
 }
 
 function DeliveryLogItem({
@@ -62,21 +70,21 @@ function DeliveryLogItem({
       {readOnly ? (
         <span
           className={`delivery-status ${delivered ? "done" : "skip"}`}
-          aria-label={`${name} ${delivered ? "delivered" : "skipped"}`}
+          aria-label={`${name} ${delivered ? "delivered" : "pending"}`}
         >
           <ToggleIcon size={12} aria-hidden="true" />
-          {getToggleButtonText(delivered)}
+          {getStatusText(delivered)}
         </span>
       ) : (
         <button
           type="button"
           onClick={() => onToggle(id, !delivered)}
           className={`delivery-toggle ${delivered ? "done" : "skip"}`}
-          aria-label={`Mark ${name} as ${delivered ? "skipped" : "delivered"}`}
+          aria-label={`Mark ${name} as ${delivered ? "pending" : "delivered"}`}
           aria-pressed={delivered}
         >
           <ToggleIcon size={12} aria-hidden="true" />
-          {getToggleButtonText(delivered)}
+          {getToggleActionText(delivered)}
         </button>
       )}
     </div>
@@ -95,6 +103,8 @@ function resolveLog(l, customerMap, brands) {
     // Only show a brand when the row actually resolves one — legacy/brandless
     // rows would otherwise read "Unknown brand · Milk".
     brand: l.brandId ? brandLabel(l, brands) : "",
+    brandId: l.brandId ?? null,
+    date: l.date,
     qty: Number(l.qty || 0),
     delivered: Boolean(l.delivered),
     custId: l.custId,
@@ -113,6 +123,7 @@ export default function Delivery({
   logs = [],
   loading = false,
   onToggleLog,
+  onBulkSetDelivered,
   generateDailyLogs,
   onOpenModal,
   customers = [],
@@ -207,6 +218,36 @@ export default function Delivery({
     }
   });
 
+  // Bulk route update (audit 2026-11-28): `bulkUpsertLogs` was fully
+  // implemented and registered but had no caller — marking a 20-customer route
+  // one row at a time was the only option. Applies to the CURRENTLY LISTED
+  // rows (search + active view), so a filtered route can be updated without
+  // touching the rest. The upsert is identity-keyed, so rows already in the
+  // target state are rewritten with their own values (no double count).
+  const [bulkBusy, runBulkSet] = useBusy(async (delivered) => {
+    if (!onBulkSetDelivered || visibleLogs.length === 0) return;
+    const verb = delivered ? "delivered" : "pending";
+    if (
+      !window.confirm(
+        `Mark ${visibleLogs.length} listed ${
+          visibleLogs.length === 1 ? "delivery" : "deliveries"
+        } as ${verb}?`,
+      )
+    ) {
+      return;
+    }
+    await onBulkSetDelivered(
+      visibleLogs.map((l) => ({
+        custId: l.custId,
+        date: l.date || logDate,
+        product: l.product,
+        brandId: l.brandId,
+        qty: l.qty,
+        delivered,
+      })),
+    );
+  });
+
   const goToDate = (next) => {
     if (onLogDateChange && next) onLogDateChange(next);
   };
@@ -218,7 +259,7 @@ export default function Delivery({
           <div className="date-nav">
             <button
               type="button"
-              className="icon-btn square"
+              className="btn-icon"
               aria-label="Previous day"
               onClick={() => goToDate(shiftDate(logDate, -1))}
             >
@@ -237,7 +278,7 @@ export default function Delivery({
             />
             <button
               type="button"
-              className="icon-btn square"
+              className="btn-icon"
               aria-label="Next day"
               onClick={() => goToDate(shiftDate(logDate, 1))}
             >
@@ -431,7 +472,26 @@ export default function Delivery({
               {visibleLogs.length === 1 ? "delivery" : "deliveries"}
               {activeView === "scheduled" ? " · tap to flip" : ""}
             </span>
-            {activeView !== "scheduled" && (
+            {activeView === "scheduled" ? (
+              <div className="toolbar-actions">
+                <Btn
+                  small
+                  variant="subtle"
+                  disabled={bulkBusy}
+                  onClick={() => runBulkSet(true)}
+                >
+                  Mark all delivered
+                </Btn>
+                <Btn
+                  small
+                  variant="subtle"
+                  disabled={bulkBusy}
+                  onClick={() => runBulkSet(false)}
+                >
+                  Mark all pending
+                </Btn>
+              </div>
+            ) : (
               <span className="pill">{activeView}</span>
             )}
           </div>
