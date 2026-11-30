@@ -77,6 +77,7 @@ export function SubscriptionHistoryModal({
         <div style={{ flex: 1, paddingBottom: 8, minWidth: 0 }}>
           <div className={`timeline-action ${created ? "created" : "updated"}`}>
             {item.action}
+            {item.approximate ? " (approx.)" : ""}
           </div>
           <div className="timeline-details">{item.details}</div>
           <div className="timeline-time">

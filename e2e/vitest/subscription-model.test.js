@@ -177,6 +177,12 @@ describe.skipIf(!shouldRun)(
         .delete()
         .eq("customer_id", probe.customerId);
       await supabase.from("bills").delete().eq("customer_id", probe.customerId);
+      // No FK on subscription_events (audit rows must outlive the row), so
+      // delete the probe's events explicitly.
+      await supabase
+        .from("subscription_events")
+        .delete()
+        .eq("customer_id", probe.customerId);
       await supabase
         .from("subscriptions")
         .delete()
@@ -479,6 +485,45 @@ describe.skipIf(!shouldRun)(
           `payment cleanup failed: ${payDelErr?.message}`,
         ).toBeNull();
       }
+    });
+
+    it("writes subscription_events from the trigger and exposes them as history (2026-11-28)", async () => {
+      // beforeAll inserts two subscriptions (one 'created' event each). A
+      // direct operator update must append an 'updated' event via the trigger.
+      const { error: updErr } = await supabase
+        .from("subscriptions")
+        .update({ qty: 3 })
+        .eq("id", probe.subA);
+      if (updErr)
+        throw new Error(`subscription update failed: ${updErr.message}`);
+
+      const res = await callApi("getSubscriptionHistory", {
+        subscriptionId: probe.subA,
+      });
+      expect(Array.isArray(res.history)).toBe(true);
+      expect(res.history.length).toBeGreaterThanOrEqual(2);
+      expect(res.history[0].action).toBe("CREATED");
+      expect(res.history.some((e) => e.action === "UPDATED")).toBe(true);
+      // Real event rows must not be marked as synthesized fallback history.
+      expect(res.history.every((e) => e.approximate === undefined)).toBe(true);
+
+      // Restore the probe row.
+      await supabase
+        .from("subscriptions")
+        .update({ qty: probe.qtyA })
+        .eq("id", probe.subA);
+    });
+
+    it("keeps subscription_events closed to anonymous callers", async () => {
+      const anon = createClient(URL, KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data, error } = await anon
+        .from("subscription_events")
+        .select("id")
+        .limit(1);
+      expect(error).not.toBeNull();
+      expect(data).toBeNull();
     });
   },
 );

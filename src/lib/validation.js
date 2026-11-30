@@ -2,6 +2,7 @@ export { validateCustomerForm } from "./validation/customer.js";
 
 export {
   validateImportForm,
+  findDuplicateInvoice,
   parseImportValues,
   parseOptionalRate,
 } from "./validation/import.js";

@@ -75,7 +75,7 @@ BEGIN
   END IF;
 
   -- 2026-11-21 audit P2-2: when the adjustment was ISSUED against a bill,
-  -- it must be applied to that bill — not any other bill of the same
+  -- it must be applied to that bill — not any other month of the same
   -- customer (cross-month misapplication). NULL bill_id (standalone
   -- adjustment) keeps the caller-chosen target.
   IF v_adj.bill_id IS NOT NULL AND v_adj.bill_id IS DISTINCT FROM p_bill_id THEN
@@ -104,9 +104,11 @@ BEGIN
       updated_at = now()
   WHERE id = p_bill_id;
 
-  -- Mark adjustment as applied and update its version/timestamp
+  -- Mark adjustment as applied, stamp the target bill (so regeneration and
+  -- reporting can find it), and bump its version.
   UPDATE adjustments
   SET applied = true,
+      bill_id = p_bill_id,
       version = version + 1,
       updated_at = now()
   WHERE id = p_adjustment_id;
@@ -334,6 +336,7 @@ DECLARE
   v_month_start date;
   v_month_end date;
   v_brand_name text;
+  v_adjustments numeric := 0;
 BEGIN
   -- Operator-only — explicit guard (matches sibling RPCs; AGENTS §13).
   IF NOT public.is_operator() THEN
@@ -354,24 +357,44 @@ BEGIN
   -- heuristic. A branded row with no rate fails loudly — silently pricing it
   -- with a different brand's rate is the exact bug this schema fixes.
   FOR v_line IN
-    SELECT product, brand_id, SUM(qty) AS qty
-    FROM daily_logs
-    WHERE customer_id = p_customer_id
-      AND date >= v_month_start
-      AND date < v_month_end
-      AND delivered = true
-    GROUP BY product, brand_id
-    ORDER BY product, brand_id
+    SELECT product, brand_id, MIN(rate_snapshot) AS rate_snapshot, SUM(qty) AS qty
+      FROM daily_logs
+     WHERE customer_id = p_customer_id
+       AND date >= v_month_start
+       AND date < v_month_end
+       AND delivered = true
+     GROUP BY product, brand_id
+     ORDER BY product, brand_id
   LOOP
     v_rate := NULL;
     v_brand_name := NULL;
 
-    IF v_line.brand_id IS NOT NULL THEN
+    -- 2026-11-28: a row already billed once carries its rate — price it at
+    -- THAT, so a later brand_rates change never restates delivered history.
+    -- (MIN over the group: unsnapshotted rows in a group whose older rows are
+    -- already frozen inherit that frozen rate.)
+    v_rate := v_line.rate_snapshot;
+
+    IF v_rate IS NULL AND v_line.brand_id IS NOT NULL THEN
       SELECT brand_name INTO v_brand_name
         FROM milk_brands WHERE id = v_line.brand_id;
       SELECT rate_per_liter INTO v_rate
         FROM brand_rates
         WHERE brand_id = v_line.brand_id AND milk_type = v_line.product;
+
+      IF v_rate IS NOT NULL THEN
+        -- Freeze it on every row of this (product, brand) group that has not
+        -- been billed yet. Only unsnapshotted rows are touched.
+        UPDATE daily_logs
+           SET rate_snapshot = v_rate
+         WHERE customer_id = p_customer_id
+           AND date >= v_month_start
+           AND date < v_month_end
+           AND delivered = true
+           AND product = v_line.product
+           AND brand_id IS NOT DISTINCT FROM v_line.brand_id
+           AND rate_snapshot IS NULL;
+      END IF;
     END IF;
 
     IF v_rate IS NULL AND v_line.brand_id IS NULL THEN
@@ -380,6 +403,18 @@ BEGIN
         WHERE default_milk_type = v_line.product AND status = 'Active'
         ORDER BY created_at DESC
         LIMIT 1;
+
+      IF v_rate IS NOT NULL THEN
+        UPDATE daily_logs
+           SET rate_snapshot = v_rate
+         WHERE customer_id = p_customer_id
+           AND date >= v_month_start
+           AND date < v_month_end
+           AND delivered = true
+           AND product = v_line.product
+           AND brand_id IS NULL
+           AND rate_snapshot IS NULL;
+      END IF;
     END IF;
 
     IF v_rate IS NULL THEN
@@ -402,6 +437,16 @@ BEGIN
   SELECT * INTO v_existing_bill FROM bills WHERE customer_id = p_customer_id AND month = p_month FOR UPDATE;
 
   IF v_existing_bill IS NOT NULL THEN
+    -- 2026-11-28: preserving applied adjustments. Regeneration used to write
+    -- `amount = <logs total>`, discarding every applied discount. Add the
+    -- applied adjustments back BEFORE the guards so the amount we protect is
+    -- the amount we are about to write.
+    SELECT COALESCE(SUM(COALESCE(a.amount, 0)), 0) INTO v_adjustments
+      FROM adjustments a
+     WHERE a.bill_id = v_existing_bill.id
+       AND COALESCE(a.applied, false) = true;
+    v_amount := v_amount + v_adjustments;
+
     IF v_existing_bill.locked = true THEN
       RAISE EXCEPTION 'Cannot regenerate a locked bill.';
     END IF;
@@ -453,6 +498,64 @@ $$;
 
 
 ALTER FUNCTION "public"."is_operator"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."log_subscription_event"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+DECLARE
+  v_action text;
+  v_before jsonb;
+  v_after jsonb;
+  v_details text;
+  v_milk_type text;
+  v_qty numeric;
+  v_customer_id uuid;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    v_action := 'created';
+    v_before := NULL;
+    v_after := to_jsonb(NEW);
+  ELSIF TG_OP = 'DELETE' THEN
+    v_action := 'deleted';
+    v_before := to_jsonb(OLD);
+    v_after := NULL;
+  ELSIF NEW.is_active IS DISTINCT FROM OLD.is_active THEN
+    v_action := CASE WHEN COALESCE(NEW.is_active, false) THEN 'activated' ELSE 'deactivated' END;
+    v_before := to_jsonb(OLD);
+    v_after := to_jsonb(NEW);
+  ELSE
+    v_action := 'updated';
+    v_before := to_jsonb(OLD);
+    v_after := to_jsonb(NEW);
+  END IF;
+
+  v_milk_type := COALESCE(NEW.milk_type, OLD.milk_type, '');
+  v_qty := COALESCE(NEW.qty, OLD.qty, 0);
+  v_customer_id := COALESCE(NEW.customer_id, OLD.customer_id);
+
+  v_details := v_milk_type
+    || ' · ' || to_char(v_qty, 'FM999999990.##') || 'L'
+    || ' · v' || COALESCE(NEW.version, OLD.version, 1);
+
+  INSERT INTO public.subscription_events (
+    subscription_id, customer_id, action, details, before, after
+  ) VALUES (
+    COALESCE(NEW.id, OLD.id),
+    v_customer_id,
+    v_action,
+    v_details,
+    v_before,
+    v_after
+  );
+
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+
+ALTER FUNCTION "public"."log_subscription_event"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."record_ad_hoc_log_rpc"("p_customer_id" "uuid", "p_date" "date", "p_qty" numeric, "p_product" "text", "p_brand_id" "uuid", "p_reason" "text", "p_client_key" "text" DEFAULT NULL::"text") RETURNS "jsonb"
@@ -590,7 +693,7 @@ BEGIN
 
   -- 1. Idempotency check (fast path).
   --    payments.idempotency_key is text; cast the uuid param to text so
-  --    Postgres can resolve `text = text` (was: `text = uuid` → 42883).
+  --    Postgres can resolve `text = text` (was: `text = uuid` -> 42883).
   --    2026-11-21 audit P1-3/M-1: the key is BOUND to its original request.
   --    The old check returned generic success for ANY replay — a key reused
   --    for a different bill or amount silently "succeeded" without applying
@@ -608,7 +711,13 @@ BEGIN
        OR v_existing_payment.amount IS DISTINCT FROM p_amount THEN
       RAISE EXCEPTION 'CONFLICT: idempotency key was already used for a different payment';
     END IF;
-    RETURN jsonb_build_object('success', true, 'idempotent', true);
+    -- Same attempt, already applied. Return the bill as it stands so the
+    -- caller can reconcile its UI without a second read.
+    RETURN jsonb_build_object(
+      'success', true,
+      'idempotent', true,
+      'bill', (SELECT to_jsonb(b) FROM bills b WHERE b.id = p_bill_id)
+    );
   END IF;
 
   -- 2. Lock and validate bill.
@@ -642,7 +751,13 @@ BEGIN
          (gen_random_uuid(), p_bill_id, v_customer_id, p_amount, p_mode, p_date, p_note, p_idempotency_key::text, now());
   EXCEPTION WHEN unique_violation THEN
     -- The winner of the race owns this key; it already updated the bill.
-    RETURN jsonb_build_object('success', true, 'idempotent', true);
+    -- Return the bill it updated so the loser's caller reconciles instead
+    -- of retrying (that retry would double the money if it re-minted a key).
+    RETURN jsonb_build_object(
+      'success', true,
+      'idempotent', true,
+      'bill', (SELECT to_jsonb(b) FROM bills b WHERE b.id = p_bill_id)
+    );
   END;
 
   -- 4. Update bill atomically.
@@ -653,7 +768,14 @@ BEGIN
          updated_at = now()
    WHERE id = p_bill_id;
 
-  RETURN jsonb_build_object('success', true);
+  -- Return the post-update row. `bill` is the authoritative snapshot the
+  -- client applies in place (no follow-up SELECT — the previous second
+  -- round-trip turned a COMMITTED payment into a "failed" toast).
+  RETURN jsonb_build_object(
+    'success', true,
+    'idempotent', false,
+    'bill', (SELECT to_jsonb(b) FROM bills b WHERE b.id = p_bill_id)
+  );
 END;
 $$;
 
@@ -981,6 +1103,7 @@ CREATE TABLE IF NOT EXISTS "public"."daily_logs" (
     "updated_at" timestamp with time zone DEFAULT "now"(),
     "brand_id" "uuid",
     "client_key" "text",
+    "rate_snapshot" numeric,
     CONSTRAINT "chk_daily_logs_core_fields" CHECK ((("customer_id" IS NOT NULL) AND ("qty" IS NOT NULL) AND ("qty" >= (0)::numeric)))
 );
 
@@ -988,6 +1111,10 @@ ALTER TABLE ONLY "public"."daily_logs" FORCE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."daily_logs" OWNER TO "postgres";
+
+
+COMMENT ON COLUMN "public"."daily_logs"."rate_snapshot" IS 'Rate (per liter) used the FIRST time this log row was billed. NULL = not yet billed. Existing rows keep pricing at the live brand_rates until a regeneration stamps them.';
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."milk_brands" (
@@ -1089,6 +1216,29 @@ ALTER TABLE ONLY "public"."settings" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "public"."settings" OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "public"."subscription_events" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "subscription_id" "uuid" NOT NULL,
+    "customer_id" "uuid",
+    "action" "text" NOT NULL,
+    "details" "text",
+    "before" "jsonb",
+    "after" "jsonb",
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "subscription_events_action_valid" CHECK (("action" = ANY (ARRAY['created'::"text", 'updated'::"text", 'activated'::"text", 'deactivated'::"text", 'deleted'::"text"]))),
+    CONSTRAINT "subscription_events_core_fields" CHECK ((("subscription_id" IS NOT NULL) AND ("action" IS NOT NULL)))
+);
+
+ALTER TABLE ONLY "public"."subscription_events" FORCE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."subscription_events" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."subscription_events" IS 'Append-only audit trail written by trigger trg_subscriptions_log_event. Operator-only RLS; written by the trigger, never by the frontend.';
+
+
+
 CREATE TABLE IF NOT EXISTS "public"."subscriptions" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "customer_id" "uuid",
@@ -1145,6 +1295,11 @@ ALTER TABLE ONLY "public"."daily_logs"
 
 
 ALTER TABLE ONLY "public"."milk_brands"
+    ADD CONSTRAINT "milk_brands_brand_name_key" UNIQUE ("brand_name");
+
+
+
+ALTER TABLE ONLY "public"."milk_brands"
     ADD CONSTRAINT "milk_brands_pkey" PRIMARY KEY ("id");
 
 
@@ -1176,6 +1331,11 @@ ALTER TABLE ONLY "public"."payments"
 
 ALTER TABLE ONLY "public"."settings"
     ADD CONSTRAINT "settings_pkey" PRIMARY KEY ("key");
+
+
+
+ALTER TABLE ONLY "public"."subscription_events"
+    ADD CONSTRAINT "subscription_events_pkey" PRIMARY KEY ("id");
 
 
 
@@ -1266,11 +1426,19 @@ CREATE INDEX "idx_subscriptions_customer" ON "public"."subscriptions" USING "btr
 
 
 
+CREATE INDEX "subscription_events_subscription_id_idx" ON "public"."subscription_events" USING "btree" ("subscription_id", "created_at");
+
+
+
 CREATE UNIQUE INDEX "uniq_daily_logs_client_key" ON "public"."daily_logs" USING "btree" ("client_key") WHERE ("client_key" IS NOT NULL);
 
 
 
 CREATE UNIQUE INDEX "uniq_daily_logs_cust_date_brand_product_nullsafe" ON "public"."daily_logs" USING "btree" ("customer_id", "date", COALESCE("brand_id", '00000000-0000-0000-0000-000000000000'::"uuid"), "product");
+
+
+
+CREATE UNIQUE INDEX "uniq_milk_imports_supplier_invoice" ON "public"."milk_imports" USING "btree" ("supplier_name", "invoice_number") WHERE (("invoice_number" IS NOT NULL) AND ("btrim"("invoice_number") <> ''::"text"));
 
 
 
@@ -1310,18 +1478,22 @@ CREATE OR REPLACE TRIGGER "set_updated_at" BEFORE UPDATE ON "public"."subscripti
 
 
 
+CREATE OR REPLACE TRIGGER "trg_subscriptions_log_event" AFTER INSERT OR DELETE OR UPDATE ON "public"."subscriptions" FOR EACH ROW EXECUTE FUNCTION "public"."log_subscription_event"();
+
+
+
 ALTER TABLE ONLY "public"."adjustments"
     ADD CONSTRAINT "adjustments_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."bills"("id") ON DELETE SET NULL;
 
 
 
 ALTER TABLE ONLY "public"."adjustments"
-    ADD CONSTRAINT "adjustments_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "adjustments_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
 
 
 
 ALTER TABLE ONLY "public"."bills"
-    ADD CONSTRAINT "bills_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "bills_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
 
 
 
@@ -1341,7 +1513,7 @@ ALTER TABLE ONLY "public"."credit_notes"
 
 
 ALTER TABLE ONLY "public"."credit_notes"
-    ADD CONSTRAINT "credit_notes_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "credit_notes_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
 
 
 
@@ -1371,12 +1543,12 @@ ALTER TABLE ONLY "public"."pause_periods"
 
 
 ALTER TABLE ONLY "public"."payments"
-    ADD CONSTRAINT "payments_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."bills"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "payments_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "public"."bills"("id") ON DELETE RESTRICT;
 
 
 
 ALTER TABLE ONLY "public"."payments"
-    ADD CONSTRAINT "payments_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "payments_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
 
 
 
@@ -1474,6 +1646,10 @@ CREATE POLICY "strict_auth_only_delete" ON "public"."settings" FOR DELETE USING 
 
 
 
+CREATE POLICY "strict_auth_only_delete" ON "public"."subscription_events" FOR DELETE USING ("public"."is_operator"());
+
+
+
 CREATE POLICY "strict_auth_only_delete" ON "public"."subscriptions" FOR DELETE USING ("public"."is_operator"());
 
 
@@ -1519,6 +1695,10 @@ CREATE POLICY "strict_auth_only_insert" ON "public"."payments" FOR INSERT WITH C
 
 
 CREATE POLICY "strict_auth_only_insert" ON "public"."settings" FOR INSERT WITH CHECK ("public"."is_operator"());
+
+
+
+CREATE POLICY "strict_auth_only_insert" ON "public"."subscription_events" FOR INSERT WITH CHECK ("public"."is_operator"());
 
 
 
@@ -1570,6 +1750,10 @@ CREATE POLICY "strict_auth_only_select" ON "public"."settings" FOR SELECT USING 
 
 
 
+CREATE POLICY "strict_auth_only_select" ON "public"."subscription_events" FOR SELECT USING ("public"."is_operator"());
+
+
+
 CREATE POLICY "strict_auth_only_select" ON "public"."subscriptions" FOR SELECT USING ("public"."is_operator"());
 
 
@@ -1618,8 +1802,15 @@ CREATE POLICY "strict_auth_only_update" ON "public"."settings" FOR UPDATE USING 
 
 
 
+CREATE POLICY "strict_auth_only_update" ON "public"."subscription_events" FOR UPDATE USING ("public"."is_operator"()) WITH CHECK ("public"."is_operator"());
+
+
+
 CREATE POLICY "strict_auth_only_update" ON "public"."subscriptions" FOR UPDATE USING ("public"."is_operator"()) WITH CHECK ("public"."is_operator"());
 
+
+
+ALTER TABLE "public"."subscription_events" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."subscriptions" ENABLE ROW LEVEL SECURITY;
@@ -1668,6 +1859,13 @@ GRANT ALL ON FUNCTION "public"."is_operator"() TO "authenticated";
 
 
 
+REVOKE ALL ON FUNCTION "public"."log_subscription_event"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."log_subscription_event"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."log_subscription_event"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."record_ad_hoc_log_rpc"("p_customer_id" "uuid", "p_date" "date", "p_qty" numeric, "p_product" "text", "p_brand_id" "uuid", "p_reason" "text", "p_client_key" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."record_ad_hoc_log_rpc"("p_customer_id" "uuid", "p_date" "date", "p_qty" numeric, "p_product" "text", "p_brand_id" "uuid", "p_reason" "text", "p_client_key" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."record_ad_hoc_log_rpc"("p_customer_id" "uuid", "p_date" "date", "p_qty" numeric, "p_product" "text", "p_brand_id" "uuid", "p_reason" "text", "p_client_key" "text") TO "service_role";
 
@@ -1753,6 +1951,11 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE "public"."payments" TO "authenticated
 
 GRANT ALL ON TABLE "public"."settings" TO "service_role";
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE "public"."settings" TO "authenticated";
+
+
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE "public"."subscription_events" TO "authenticated";
+GRANT ALL ON TABLE "public"."subscription_events" TO "service_role";
 
 
 

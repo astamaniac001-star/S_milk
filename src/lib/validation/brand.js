@@ -11,11 +11,11 @@ export function resolveBrandName(form = {}, modalData = {}) {
   );
 }
 
-// Duplicate names make the name-based import prefill ambiguous. save_brand_rpc
-// deliberately has no name-unique constraint (renames must not break existing
-// milk_imports name references), so the guard lives here: block a NEW
-// duplicate and block renaming onto another brand's name, while an edit that
-// keeps its own name still passes (`b.id !== editId`).
+// Duplicate names make the name-based import prefill ambiguous. The DB now
+// enforces milk_brands.brand_name UNIQUE (migration 20261128091844), so this
+// guard keeps the operator in the editor with a friendly message instead of a
+// raw 23505, and blocks renaming onto another brand's name. An edit that keeps
+// its own name still passes (`b.id !== editId`).
 export function findDuplicateBrand(brands, name, editId) {
   const target = String(name || "")
     .trim()

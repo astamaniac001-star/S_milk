@@ -78,6 +78,10 @@ export function mapLogFromApi(l) {
     // Delivery page's brand breakdown directly; null for legacy/unbranded
     // rows (UI falls back to matchBrandByMilkType).
     brandId: l.brand_id ?? null,
+    // Rate this log row was FIRST billed at (generate_month_bill_rpc writes
+    // it once). Null = not billed yet. Exposed so a later brand-rate change
+    // can be distinguished from the frozen billed history.
+    rateSnapshot: l.rate_snapshot ?? null,
     note: l.note,
   };
 }

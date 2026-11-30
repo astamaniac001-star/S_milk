@@ -31,6 +31,26 @@ const mapRpcErr = (rpcError) => {
   return null;
 };
 
+// The partial unique index uniq_milk_imports_supplier_invoice (2026-11-28)
+// rejects a duplicate (supplier_name, invoice_number). PostgREST surfaces it
+// as a raw 23505; translate it into an actionable message. addMilkImport gets
+// the error in its result, while updateWithVersion THROWS it, so both call
+// sites use this helper.
+const mapImportWriteError = (error) => {
+  if (!error) return null;
+  if (
+    error.code === "23505" &&
+    /uniq_milk_imports_supplier_invoice/.test(error.message || "")
+  ) {
+    const e = new Error(
+      "This supplier invoice is already recorded. Use a different invoice number.",
+    );
+    e.code = "DUPLICATE_INVOICE";
+    return e;
+  }
+  return null;
+};
+
 // Bound the list read (audit 2026-11-28 — AI-S 2.3): the previous query
 // downloaded the ENTIRE import history on every login. PostgREST caps rows
 // server-side anyway (default 1000), but silently: the caller could never
@@ -77,6 +97,8 @@ export async function addMilkImport(payload) {
     ])
     .select()
     .single();
+  const mapped = mapImportWriteError(error);
+  if (mapped) throw mapped;
   must(error);
   return { importId: data.id };
 }
@@ -85,22 +107,29 @@ export async function updateMilkImport(payload) {
   const qty = toNum(payload.quantity);
   const rate = toNum(payload.ratePerLiter);
   const calculatedTotal = qty * rate;
-  const data = await updateWithVersion(
-    "milk_imports",
-    payload.id,
-    payload.expectedVersion ?? payload.version,
-    {
-      brand_name: payload.brandName,
-      brand_id: payload.brandId || null,
-      milk_type: payload.milkType,
-      quantity: qty,
-      rate_per_liter: rate,
-      total_cost: calculatedTotal,
-      supplier_name: payload.supplierName,
-      invoice_number: payload.invoiceNumber || null,
-      date: payload.date,
-    },
-  );
+  let data;
+  try {
+    data = await updateWithVersion(
+      "milk_imports",
+      payload.id,
+      payload.expectedVersion ?? payload.version,
+      {
+        brand_name: payload.brandName,
+        brand_id: payload.brandId || null,
+        milk_type: payload.milkType,
+        quantity: qty,
+        rate_per_liter: rate,
+        total_cost: calculatedTotal,
+        supplier_name: payload.supplierName,
+        invoice_number: payload.invoiceNumber || null,
+        date: payload.date,
+      },
+    );
+  } catch (error) {
+    const mapped = mapImportWriteError(error);
+    if (mapped) throw mapped;
+    throw error;
+  }
   return { importId: data.id, newVersion: data.version };
 }
 
@@ -167,6 +196,12 @@ export async function saveBrand(payload) {
     }
     if (rpcError.message.includes("BAD_REQUEST")) {
       throw new Error(rpcError.message.replace(/^BAD_REQUEST:\s*/, ""));
+    }
+    // milk_brands.brand_name is UNIQUE since 20261128091844. Check the
+    // constraint by name BEFORE the generic duplicate-key branch below,
+    // otherwise a name collision is reported as a rate collision.
+    if (rpcError.message.includes("milk_brands_brand_name_key")) {
+      throw new Error("A brand with this name already exists");
     }
     if (rpcError.message.includes("duplicate key")) {
       throw new Error("This brand already has a rate for this milk type");

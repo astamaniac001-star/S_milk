@@ -9,6 +9,7 @@ console.log("orphan customers:", custs.data);
 
 for (const c of custs.data || []) {
   await s.from("daily_logs").delete().eq("customer_id", c.id);
+  await s.from("subscription_events").delete().eq("customer_id", c.id);
   await s.from("subscriptions").delete().eq("customer_id", c.id);
   const bills = await s.from("bills").select("id").eq("customer_id", c.id);
   for (const b of bills.data || []) {

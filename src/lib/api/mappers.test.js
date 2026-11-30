@@ -284,6 +284,21 @@ describe("mapLogFromApi — brand-aware log shape", () => {
         .brandId,
     ).toBeNull();
   });
+
+  it("maps the frozen first-billed rate (rate_snapshot)", () => {
+    expect(
+      mapLogFromApi({
+        id: "L1",
+        customer_id: "C1",
+        product: "Full Cream",
+        rate_snapshot: 62.5,
+      }).rateSnapshot,
+    ).toBe(62.5);
+    expect(
+      mapLogFromApi({ id: "L1", customer_id: "C1", product: "Full Cream" })
+        .rateSnapshot,
+    ).toBeNull();
+  });
 });
 
 describe("mapPaymentToApi — idempotency-key contract (AGENTS §14)", () => {

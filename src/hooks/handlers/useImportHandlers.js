@@ -1,11 +1,20 @@
 import { useMemo, useCallback } from "react";
 import { mapImportToApi, mapImportFromApi, callApi } from "../../lib/api.js";
-import { validateImportForm } from "../../lib/validation.js";
+import {
+  validateImportForm,
+  findDuplicateInvoice,
+} from "../../lib/validation.js";
 import { getToday } from "../../lib/utils.js";
 import { useHelpers } from "./shared.js";
 
 export function useImportHandlers(state) {
-  const { setImports, brands = [], modal = {}, form = {} } = state;
+  const {
+    setImports,
+    brands = [],
+    imports = [],
+    modal = {},
+    form = {},
+  } = state;
   const { handleFormAction, saveWithValidation, showToast } = useHelpers(state);
 
   const importHandlers = useMemo(
@@ -61,6 +70,22 @@ export function useImportHandlers(state) {
         // not appear in the dep array without it (a render-time crash).
         brandId: f.brandId ?? resolveBrandId(f.brand, modal?.data?.brandId),
       };
+
+      // Supplier invoices are unique per supplier in the DB
+      // (uniq_milk_imports_supplier_invoice). Catch it before the write so the
+      // operator gets a useful message instead of a raw 23505 toast.
+      const editId = f.id ?? modal?.data?.id;
+      const duplicate = findDuplicateInvoice(imports, withBrand, editId);
+      if (duplicate) {
+        const invoice = String(withBrand.invoiceNumber || "").trim();
+        const supplier = String(withBrand.supplier || "").trim();
+        showToast(
+          `Invoice ${invoice} is already recorded${supplier ? ` for ${supplier}` : ""}`,
+          "error",
+        );
+        return;
+      }
+
       if (!f.date) {
         return saveWithValidation(
           { ...withBrand, date: getToday() },
@@ -76,7 +101,15 @@ export function useImportHandlers(state) {
         "MilkImport",
       );
     },
-    [saveWithValidation, importHandlers, form, resolveBrandId, modal?.data],
+    [
+      saveWithValidation,
+      importHandlers,
+      form,
+      resolveBrandId,
+      modal?.data,
+      imports,
+      showToast,
+    ],
   );
 
   // src/hooks/handlers/useImportHandlers.js

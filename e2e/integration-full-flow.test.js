@@ -445,6 +445,11 @@ async function cleanupAll(supabase, { customerId, billId }) {
     );
   // Daily logs for the customer (today).
   await supabase.from("daily_logs").delete().eq("customer_id", customerId);
+  // Subscription audit rows have no FK, so remove them explicitly.
+  await supabase
+    .from("subscription_events")
+    .delete()
+    .eq("customer_id", customerId);
   // Subscriptions for the customer (if any created).
   await supabase.from("subscriptions").delete().eq("customer_id", customerId);
   // Bills for the customer.

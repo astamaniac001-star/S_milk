@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   validateCustomerForm,
   validateImportForm,
+  findDuplicateInvoice,
   parseImportValues,
   parseOptionalRate,
   resolveBrandName,
@@ -78,6 +79,66 @@ describe("validateImportForm", () => {
       "Invalid quantity",
     );
     expect(validateImportForm({ ...valid, rate: 0 })).toBe("Invalid rate");
+  });
+});
+
+describe("findDuplicateInvoice", () => {
+  const imports = [
+    { id: "I1", supplier: "Amul Dairy", invoiceNumber: "INV-001" },
+    { id: "I2", supplier: "Mother Dairy", invoiceNumber: "INV-001" },
+    { id: "I3", supplier: "Amul Dairy", invoiceNumber: "" },
+  ];
+
+  it("matches the same supplier + invoice, ignoring case and whitespace", () => {
+    expect(
+      findDuplicateInvoice(imports, {
+        supplier: "  amul dairy ",
+        invoiceNumber: " inv-001 ",
+      })?.id,
+    ).toBe("I1");
+  });
+
+  it("does not treat the same invoice under another supplier as a duplicate", () => {
+    expect(
+      findDuplicateInvoice(imports, {
+        supplier: "Some Other Dairy",
+        invoiceNumber: "INV-001",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("lets an edit keep its own invoice row", () => {
+    expect(
+      findDuplicateInvoice(
+        imports,
+        { supplier: "Amul Dairy", invoiceNumber: "INV-001" },
+        "I1",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("exempts a blank invoice number", () => {
+    expect(
+      findDuplicateInvoice(imports, { supplier: "Amul Dairy", invoiceNumber: "" }),
+    ).toBeUndefined();
+    expect(
+      findDuplicateInvoice(imports, { supplier: "Amul Dairy" }),
+    ).toBeUndefined();
+  });
+
+  it("is safe with an empty/missing list", () => {
+    expect(
+      findDuplicateInvoice(undefined, {
+        supplier: "Amul Dairy",
+        invoiceNumber: "INV-001",
+      }),
+    ).toBeUndefined();
+    expect(
+      findDuplicateInvoice([], {
+        supplier: "Amul Dairy",
+        invoiceNumber: "INV-001",
+      }),
+    ).toBeUndefined();
   });
 });
 

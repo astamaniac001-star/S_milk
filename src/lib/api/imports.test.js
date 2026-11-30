@@ -106,3 +106,117 @@ describe("getDailyInventory — Imports Day view stock card", () => {
     ).rejects.toThrow("connection reset");
   });
 });
+
+describe("milk_imports supplier-invoice uniqueness", () => {
+  const duplicateInvoiceError = {
+    code: "23505",
+    message:
+      'duplicate key value violates unique constraint "uniq_milk_imports_supplier_invoice"',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("translates a duplicate invoice on insert", async () => {
+    const chain = makeChain();
+    chain.single = vi.fn(async () => ({
+      data: null,
+      error: duplicateInvoiceError,
+    }));
+    supabase.from.mockImplementationOnce(() => chain);
+
+    await expect(
+      callApi("addMilkImport", {
+        brandName: "Amul",
+        milkType: "Full Cream",
+        quantity: 10,
+        ratePerLiter: 40,
+        supplierName: "Amul Dairy",
+        invoiceNumber: "INV-001",
+        date: "2026-11-30",
+      }),
+    ).rejects.toThrow(/already recorded/i);
+  });
+
+  it("translates a duplicate invoice on update", async () => {
+    const chain = makeChain();
+    chain.single = vi.fn(async () => ({
+      data: null,
+      error: duplicateInvoiceError,
+    }));
+    supabase.from.mockImplementationOnce(() => chain);
+
+    await expect(
+      callApi("updateMilkImport", {
+        id: "I1",
+        version: 1,
+        brandName: "Amul",
+        milkType: "Full Cream",
+        quantity: 10,
+        ratePerLiter: 40,
+        supplierName: "Amul Dairy",
+        invoiceNumber: "INV-001",
+        date: "2026-11-30",
+      }),
+    ).rejects.toThrow(/already recorded/i);
+  });
+
+  it("does not rewrite an unrelated 23505", async () => {
+    const chain = makeChain();
+    chain.single = vi.fn(async () => ({
+      data: null,
+      error: {
+        code: "23505",
+        message: 'duplicate key value violates unique constraint "some_other_key"',
+      },
+    }));
+    supabase.from.mockImplementationOnce(() => chain);
+
+    await expect(
+      callApi("addMilkImport", {
+        brandName: "Amul",
+        milkType: "Full Cream",
+        quantity: 10,
+        ratePerLiter: 40,
+        supplierName: "Amul Dairy",
+        invoiceNumber: "INV-001",
+        date: "2026-11-30",
+      }),
+    ).rejects.toThrow(/some_other_key/);
+  });
+});
+
+describe("saveBrand duplicate-key mapping", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("reports a brand-name collision distinctly from a rate collision", async () => {
+    supabase.rpc.mockResolvedValueOnce({
+      data: null,
+      error: {
+        message:
+          'duplicate key value violates unique constraint "milk_brands_brand_name_key"',
+      },
+    });
+
+    await expect(
+      callApi("saveBrand", { brand: { brand_name: "Amul" }, rates: [] }),
+    ).rejects.toThrow(/brand with this name/i);
+  });
+
+  it("still reports a rate collision", async () => {
+    supabase.rpc.mockResolvedValueOnce({
+      data: null,
+      error: {
+        message:
+          'duplicate key value violates unique constraint "brand_rates_brand_id_milk_type_key"',
+      },
+    });
+
+    await expect(
+      callApi("saveBrand", { brand: { brand_name: "Amul" }, rates: [] }),
+    ).rejects.toThrow(/already has a rate/i);
+  });
+});
